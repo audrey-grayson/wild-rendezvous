@@ -7,8 +7,11 @@ export type AirportRow = [lat: number, lon: number, city: string, metro: string]
 export type Confidence = 'solid' | 'maybe' | 'long'
 export const CONFIDENCE_RANK: Record<Confidence, number> = { solid: 0, maybe: 1, long: 2 }
 
-/** 'intl' trips include a leg whose operating days are not public. */
-export type Kind = 'nonstop' | 'onestop' | 'intl'
+/**
+ * 'separate' is two flights Frontier probably won't sell as one trip (long wait or a change of airport).
+ * 'intl' trips include a leg whose operating days are not public.
+ */
+export type Kind = 'nonstop' | 'onestop' | 'separate' | 'intl'
 
 export interface Leg {
   from: string
@@ -46,6 +49,10 @@ export interface Options {
 }
 
 export const MIN_LAYOVER = 60
+/** Our estimate, not a Frontier rule: longer waits than this are treated as separate tickets. */
+export const MAX_SINGLE_TICKET_LAYOVER = 240
+/** Time to cross a city between two airports, with a fresh check-in. */
+export const MIN_AIRPORT_CHANGE = 180
 
 export function buildPlaces(airports: Record<string, AirportRow>): Map<string, Place> {
   const places = new Map<string, Place>()
@@ -77,21 +84,23 @@ export function classify(recent: number, season: number): Confidence | null {
   return null
 }
 
-export type Network = Map<string, Leg[]>
+/** The same legs indexed by origin and by destination airport. */
+export interface Network { from: Map<string, Leg[]>; to: Map<string, Leg[]> }
 
-/** Every leg expected to operate on a date, keyed by origin airport. */
+/** Every leg expected to operate on a date. */
 export function networkFor(atlas: Atlas, iso: string): Network {
   const date = parseDay(iso)
   const weekday = (date.getDay() + 6) % 7
   const month = date.getMonth()
   const season = atlas.months.get(month + 1)
   if (!season) throw new Error(`Month ${month + 1} is not loaded`)
-  const net: Network = new Map()
-  const add = (leg: Leg) => {
-    const list = net.get(leg.from)
+  const net: Network = { from: new Map(), to: new Map() }
+  const index = (map: Map<string, Leg[]>, code: string, leg: Leg) => {
+    const list = map.get(code)
     if (list) list.push(leg)
-    else net.set(leg.from, [leg])
+    else map.set(code, [leg])
   }
+  const add = (leg: Leg) => { index(net.from, leg.from, leg); index(net.to, leg.to, leg) }
   for (const route of new Set([...Object.keys(atlas.recent), ...Object.keys(season)])) {
     const r = atlas.recent[route]?.[weekday] || 0
     const s = season[route]?.[weekday] || 0
@@ -117,58 +126,66 @@ export function miles(a: { lat: number; lon: number }, b: { lat: number; lon: nu
 }
 
 const worse = (a: Confidence, b: Confidence) => (CONFIDENCE_RANK[a] >= CONFIDENCE_RANK[b] ? a : b)
-const KIND_RANK: Record<Kind, number> = { nonstop: 0, onestop: 1, intl: 2 }
+const KIND_RANK: Record<Kind, number> = { nonstop: 0, onestop: 1, separate: 2, intl: 3 }
+/** The easiest kind of trip home across all the days someone could return. */
+export const easiestBack = (ways: WayHome[]): Kind | null =>
+  ways.reduce<Kind | null>((best, w) => (best === null || KIND_RANK[w.trips[0].kind] < KIND_RANK[best] ? w.trips[0].kind : best), null)
 const compareTrips = (a: Trip, b: Trip) =>
   KIND_RANK[a.kind] - KIND_RANK[b.kind] || a.legs.length - b.legs.length ||
   CONFIDENCE_RANK[a.confidence] - CONFIDENCE_RANK[b.confidence] ||
   (a.total ?? 0) - (b.total ?? 0)
 
-/** All trips from a home place, best first, keyed by destination place. */
-export function reach(atlas: Atlas, net: Network, homeId: string, opt: Options): Map<string, Trip[]> {
+/**
+ * All trips between a home place and everywhere else, best first, keyed by the other place.
+ * Outbound by default; with `back`, trips that end at home.
+ */
+export function reach(atlas: Atlas, net: Network, homeId: string, opt: Options, back = false): Map<string, Trip[]> {
   const out = new Map<string, Trip[]>()
   const home = atlas.places.get(homeId)
   if (!home) return out
+  const legsAt = back ? net.to : net.from
+  const farEnd = (l: Leg) => (back ? l.from : l.to)
   const placeOf = (code: string) => atlas.places.get(atlas.airports[code][3])!
   const ok = (l: Leg) => l.perWeek !== undefined ? opt.kinds.intl : CONFIDENCE_RANK[l.confidence] <= CONFIDENCE_RANK[opt.minConfidence]
-  const add = (dest: string, trip: Trip) => {
+  const add = (place: string, trip: Trip) => {
     if (!opt.kinds[trip.kind]) return
-    const list = out.get(dest)
+    const list = out.get(place)
     if (list) list.push(trip)
-    else out.set(dest, [trip])
+    else out.set(place, [trip])
   }
+  const step = (l: Leg, flight?: Flight) => ({ from: l.from, to: l.to, flight, perWeek: l.perWeek })
   for (const airport of home.airports) {
-    for (const first of net.get(airport) ?? []) {
-      if (!ok(first)) continue
-      const hub = placeOf(first.to)
+    for (const near of legsAt.get(airport) ?? []) {
+      if (!ok(near)) continue
+      const hub = placeOf(farEnd(near))
       if (hub.id === homeId) continue
-      if (first.perWeek !== undefined) {
-        add(hub.id, { kind: 'intl', confidence: first.confidence, legs: [{ from: airport, to: first.to, perWeek: first.perWeek }] })
-        continue // connecting onward from an international leg can't be timed
+      if (near.perWeek !== undefined) {
+        add(hub.id, { kind: 'intl', confidence: near.confidence, legs: [step(near)] })
+        continue // connections beyond an international leg can't be timed
       }
-      for (const f of first.flights)
-        add(hub.id, { kind: 'nonstop', confidence: first.confidence, legs: [{ from: airport, to: first.to, flight: f }], total: f[2] })
+      for (const f of near.flights)
+        add(hub.id, { kind: 'nonstop', confidence: near.confidence, legs: [step(near, f)], total: f[2] })
 
-      for (const second of net.get(first.to) ?? []) {
-        if (!ok(second)) continue
-        const dest = placeOf(second.to)
-        if (dest.id === homeId || dest.id === hub.id) continue
-        const direct = miles(home, dest)
-        if (miles(home, hub) + miles(hub, dest) > direct * 2 + 800) continue // skip absurd detours
-        const confidence = worse(first.confidence, second.confidence)
-        if (second.perWeek !== undefined) {
-          const f = first.flights[0]
-          add(dest.id, { kind: 'intl', confidence, legs: [{ from: airport, to: first.to, flight: f }, { from: second.from, to: second.to, perWeek: second.perWeek }] })
+      for (const far of hub.airports.flatMap((code) => legsAt.get(code) ?? [])) {
+        if (!ok(far)) continue
+        const sameAirport = (back ? far.to : far.from) === farEnd(near)
+        if (!sameAirport && far.perWeek !== undefined) continue
+        const place = placeOf(farEnd(far))
+        if (place.id === homeId || place.id === hub.id) continue
+        if (miles(home, hub) + miles(hub, place) > miles(home, place) * 2 + 800) continue // skip absurd detours
+        const confidence = worse(near.confidence, far.confidence)
+        const [first, second] = back ? [far, near] : [near, far]
+        if (far.perWeek !== undefined) {
+          add(place.id, { kind: 'intl', confidence, legs: [step(first, first.flights[0]), step(second, second.flights[0])] })
           continue
         }
         for (const a of first.flights) {
           if (a[1] < a[0]) continue // lands after midnight, so no same-day connection
           for (const b of second.flights) {
             const layover = b[0] - a[1]
-            if (layover < MIN_LAYOVER || layover > opt.maxLayover) continue
-            add(dest.id, {
-              kind: 'onestop', confidence, layover, total: a[2] + layover + b[2],
-              legs: [{ from: airport, to: first.to, flight: a }, { from: second.from, to: second.to, flight: b }],
-            })
+            if (layover < (sameAirport ? MIN_LAYOVER : MIN_AIRPORT_CHANGE) || layover > opt.maxLayover) continue
+            const kind = sameAirport && layover <= MAX_SINGLE_TICKET_LAYOVER ? 'onestop' : 'separate'
+            add(place.id, { kind, confidence, layover, total: a[2] + layover + b[2], legs: [step(first, a), step(second, b)] })
           }
         }
       }
@@ -178,14 +195,28 @@ export function reach(atlas: Atlas, net: Network, homeId: string, opt: Options):
   return out
 }
 
+/** Minutes after midnight on the departure day that someone could first be at the destination. */
+function earliestArrival(trips: Trip[]) {
+  return Math.min(...trips.map((t) => {
+    const f = t.legs[t.legs.length - 1].flight
+    return t.kind === 'intl' || !f ? 0 : f[1] < f[0] ? f[1] + 1440 : f[1]
+  }))
+}
+
 /** Destination categories, best first. */
-export type Category = 'gold' | 'shared' | 'unsure' | 'some' | 'solo'
-export const CATEGORY_RANK: Record<Category, number> = { gold: 0, shared: 1, unsure: 2, some: 3, solo: 4 }
+export type Category = 'gold' | 'shared' | 'separate' | 'unsure' | 'some' | 'solo'
+export const CATEGORY_RANK: Record<Category, number> = { gold: 0, shared: 1, separate: 2, unsure: 3, some: 4, solo: 5 }
+
+export interface WayHome { day: string; trips: Trip[] }
 
 export interface DayResult {
   category: Category
-  /** Indexed like homes. null = can't get there; 'home' = already there. */
+  /** Indexed like homes. null = can't make the trip; 'home' = already there. */
   trips: (Trip[] | 'home' | null)[]
+  /** Indexed like homes: the days each person can fly back. Empty when returns aren't checked. */
+  returns: WayHome[][]
+  /** Indexed like homes: can fly in, but not back in time. */
+  stranded: boolean[]
 }
 
 export interface Destination {
@@ -193,31 +224,74 @@ export interface Destination {
   category: Category
   bestDay: string
   days: Map<string, DayResult>
-  /** Longest journey anyone has on the best day, where times are known. */
+  /** Longest outbound journey anyone has on the best day, where times are known. */
   longest: number
 }
 
-export function categorize(trips: DayResult['trips']): Category | null {
+export function categorize(trips: DayResult['trips'], returns: WayHome[][] = []): Category | null {
   const travelling = trips.filter((t): t is Trip[] => Array.isArray(t))
   if (!travelling.length) return null
   const there = trips.filter(Boolean).length
   if (there < trips.length) return there > 1 ? 'some' : 'solo'
-  if (travelling.some((t) => t[0].kind === 'intl')) return 'unsure'
-  return travelling.every((t) => t[0].kind === 'nonstop') ? 'gold' : 'shared'
+  // A place is only as easy as its hardest journey, counting each person's best way home.
+  const out = travelling.map((t) => KIND_RANK[t[0].kind])
+  const back = returns.map(easiestBack).filter((k) => k !== null).map((k) => KIND_RANK[k])
+  return (['gold', 'shared', 'separate', 'unsure'] as const)[Math.max(...out, ...back)]
 }
 
-/** Shared destinations require everyone to be able to travel on the same date. */
-export function explore(atlas: Atlas, homes: string[], days: string[], opt: Options): Destination[] {
+export const returnDays = (day: string, nights: number) =>
+  Array.from({ length: nights }, (_, i) => toIso(addDays(parseDay(day), i + 1)))
+
+/** True when all homes can make it, however awkwardly. */
+export const everyone = (c: Category | null) => c !== null && CATEGORY_RANK[c] <= CATEGORY_RANK.unsure
+
+export interface Exploration {
+  destinations: Destination[]
+  /** Places everyone can fly to that fail only because someone can't get home. */
+  stranding: Place[]
+}
+
+/**
+ * Shared destinations require everyone to be able to travel on the same date and, when
+ * `nights` is above 0, each person to have a way back to their own home within that many nights.
+ */
+export function explore(atlas: Atlas, homes: string[], days: string[], opt: Options, nights = 0): Exploration {
   const found = new Map<string, Destination>()
+  const reachable = new Set<string>()
+  const nets = new Map<string, Network>()
+  const netOn = (day: string) => {
+    let n = nets.get(day)
+    if (!n) nets.set(day, (n = networkFor(atlas, day)))
+    return n
+  }
+  const backs = new Map<string, Map<string, Trip[]>[]>()
+  const backOn = (day: string) => {
+    let r = backs.get(day)
+    if (!r) backs.set(day, (r = homes.map((h) => reach(atlas, netOn(day), h, opt, true))))
+    return r
+  }
   for (const day of days) {
-    const net = networkFor(atlas, day)
-    const reaches = homes.map((h) => reach(atlas, net, h, opt))
+    const reaches = homes.map((h) => reach(atlas, netOn(day), h, opt))
+    const later = returnDays(day, nights)
     for (const id of new Set(reaches.flatMap((r) => [...r.keys()]))) {
-      const trips = homes.map((h, i) => (h === id ? 'home' as const : reaches[i].get(id) ?? null))
-      const category = categorize(trips)
+      const outbound = homes.map((h, i) => (h === id ? 'home' as const : reaches[i].get(id) ?? null))
+      if (everyone(categorize(outbound))) reachable.add(id)
+      const returns = outbound.map((t, i): WayHome[] => {
+        if (!Array.isArray(t)) return []
+        const landed = earliestArrival(t)
+        return later.flatMap((d, n) => {
+          let back = backOn(d)[i].get(id) ?? []
+          // After an overnight arrival, the next morning's first flight may already be gone.
+          if (n === 0) back = back.filter((b) => b.kind === 'intl' || b.legs[0].flight![0] + 1440 >= landed + MIN_LAYOVER)
+          return back.length ? [{ day: d, trips: back }] : []
+        })
+      })
+      const stranded = outbound.map((t, i) => nights > 0 && Array.isArray(t) && !returns[i].length)
+      const trips = outbound.map((t, i) => (stranded[i] ? null : t))
+      const category = categorize(trips, returns)
       if (!category) continue
       const longest = Math.max(...trips.map((t) => (Array.isArray(t) ? t[0].total ?? 0 : 0)))
-      const result: DayResult = { category, trips }
+      const result: DayResult = { category, trips, returns, stranded }
       const d = found.get(id)
       if (!d) found.set(id, { place: atlas.places.get(id)!, category, bestDay: day, days: new Map([[day, result]]), longest })
       else {
@@ -227,6 +301,10 @@ export function explore(atlas: Atlas, homes: string[], days: string[], opt: Opti
       }
     }
   }
-  return [...found.values()].sort((a, b) =>
-    CATEGORY_RANK[a.category] - CATEGORY_RANK[b.category] || a.longest - b.longest || a.place.city.localeCompare(b.place.city))
+  return {
+    destinations: [...found.values()].sort((a, b) =>
+      CATEGORY_RANK[a.category] - CATEGORY_RANK[b.category] || a.longest - b.longest || a.place.city.localeCompare(b.place.city)),
+    stranding: [...reachable].filter((id) => !everyone(found.get(id)?.category ?? null)).map((id) => atlas.places.get(id)!)
+      .sort((a, b) => a.city.localeCompare(b.city)),
+  }
 }

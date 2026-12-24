@@ -15,7 +15,7 @@ const atlas: Atlas = {
   airports, places: buildPlaces(airports), recent: month, recentMonth: '2026-10',
   months: new Map([[1, month]]), intl: { 'HUB-III': Array(12).fill(31), 'BBB-III': Array(12).fill(0) },
 }
-const opt: Options = { kinds: { nonstop: true, onestop: true, intl: true }, minConfidence: 'long', maxLayover: 300 }
+const opt: Options = { kinds: { nonstop: true, onestop: true, separate: true, intl: true }, minConfidence: 'long', maxLayover: 300 }
 const DAY = '2027-01-15'
 
 describe('confidence', () => {
@@ -44,8 +44,33 @@ describe('routing', () => {
   })
 })
 
+describe('separately booked flights', () => {
+  const air: Atlas['airports'] = { ...airports, HB2: [39.1, -90, 'Hub', 'HUB'] }
+  const trips = (legs: MonthData, o: Partial<Options> = {}, back = false) => {
+    const a: Atlas = { ...atlas, airports: air, places: buildPlaces(air), recent: legs, months: new Map([[1, legs]]), intl: {} }
+    return reach(a, networkFor(a, DAY), 'AAA', { ...opt, maxLayover: 720, ...o }, back).get('DEL')
+  }
+  const first = daily([480, 660, 120])
+  it('splits from 1-stop trips at a four hour wait', () => {
+    expect(trips({ 'AAA-HUB': first, 'HUB-DDD': daily([900, 1000, 100]) })![0].kind).toBe('onestop')
+    expect(trips({ 'AAA-HUB': first, 'HUB-DDD': daily([901, 1000, 100]) })![0].kind).toBe('separate')
+    expect(trips({ 'AAA-HUB': first, 'HUB-DDD': daily([901, 1000, 100]) }, { maxLayover: 180 })).toBeUndefined()
+  })
+  it('allows changing airports in one city with three hours to spare', () => {
+    expect(trips({ 'AAA-HUB': first, 'HB2-DDD': daily([839, 939, 100]) })).toBeUndefined()
+    const t = trips({ 'AAA-HUB': first, 'HB2-DDD': daily([840, 940, 100]) })![0]
+    expect(t).toMatchObject({ kind: 'separate', layover: 180 })
+    expect(t.legs.map((l) => l.from + l.to)).toEqual(['AAAHUB', 'HB2DDD'])
+  })
+  it('works on the way home and can be switched off', () => {
+    const home = { 'DDD-HB2': daily([400, 500, 100]), 'HUB-AAA': daily([700, 760, 120]) }
+    expect(trips(home, {}, true)![0].legs.map((l) => l.from + l.to)).toEqual(['DDDHB2', 'HUBAAA'])
+    expect(trips(home, { kinds: { ...opt.kinds, separate: false } }, true)).toBeUndefined()
+  })
+})
+
 describe('shared destinations', () => {
-  const find = (homes: string[], id: string, days = [DAY]) => explore(atlas, homes, days, opt).find((d) => d.place.id === id)
+  const find = (homes: string[], id: string, days = [DAY]) => explore(atlas, homes, days, opt).destinations.find((d) => d.place.id === id)
   it('matches across airports of one metro', () => expect(find(['AAA', 'BBB'], 'DEL')?.category).toBe('shared'))
   it('is gold when everyone flies nonstop', () => expect(find(['AAA', 'BBB'], 'HUB')?.category).toBe('gold'))
   it('counts someone who already lives there', () => expect(find(['AAA', 'HUB'], 'HUB')?.category).toBe('gold'))
@@ -53,8 +78,49 @@ describe('shared destinations', () => {
     const only = (wd: number, r: MonthData[string]) => r.map((s, i) => (i === wd ? s : 0)) as MonthData[string]
     const split = { 'AAA-HUB': only(4, month['AAA-HUB']), 'BBB-HUB': only(5, month['BBB-HUB']) }
     const a = { ...atlas, recent: split, months: new Map([[1, split]]), intl: {} }
-    const d = explore(a, ['AAA', 'BBB'], ['2027-01-15', '2027-01-16'], opt).find((x) => x.place.id === 'HUB')
+    const d = explore(a, ['AAA', 'BBB'], ['2027-01-15', '2027-01-16'], opt).destinations.find((x) => x.place.id === 'HUB')
     expect(d?.category).toBe('solo')
+  })
+})
+
+describe('ways home', () => {
+  // AAA and BBB both fly to HUB daily (Fri 15 Jan here). Each test chooses the flights back.
+  const on = (wds: number[], ...f: Flight[]) => Array.from({ length: 7 }, (_, i) => (wds.includes(i) ? [100, f] : 0)) as MonthData[string]
+  const run = (back: MonthData, nights: number, homes = ['AAA', 'BBB'], out: MonthData = { 'AAA-HUB': daily([480, 660, 120]), 'BBB-HUB': daily([480, 600, 150]) }) => {
+    const m = { ...out, ...back }
+    const r = explore({ ...atlas, recent: m, months: new Map([[1, m]]), intl: {} }, homes, [DAY], opt, nights)
+    return { hub: r.destinations.find((d) => d.place.id === 'HUB'), stranding: r.stranding.map((p) => p.id) }
+  }
+  const SAT = 5, SUN = 6, MON = 0
+  it('needs a return for every origin, not just one', () => {
+    const r = run({ 'HUB-AAA': on([SUN], [900, 960, 150]) }, 3)
+    expect(r.hub?.category).toBe('solo')
+    expect(r.hub?.days.get(DAY)?.stranded).toEqual([false, true])
+    expect(r.stranding).toEqual(['HUB'])
+  })
+  it('lets people go home on different days', () => {
+    const r = run({ 'HUB-AAA': on([SUN], [900, 960, 150]), 'HUB-BBB': on([MON], [900, 1080, 120]) }, 3)
+    expect(r.hub?.category).toBe('gold')
+    expect(r.hub?.days.get(DAY)?.returns.map((w) => w.map((x) => x.day))).toEqual([['2027-01-17'], ['2027-01-18']])
+  })
+  it('respects the number of nights', () => {
+    const back = { 'HUB-AAA': on([SUN], [900, 960, 150]), 'HUB-BBB': on([MON], [900, 1080, 120]) }
+    expect(run(back, 2).hub?.category).toBe('solo')
+    expect(run(back, 0).hub?.category).toBe('gold')
+  })
+  it('accepts a 1-stop return but does not call it nonstop', () => {
+    const r = run({ 'HUB-AAA': on([SUN], [900, 960, 150]), 'HUB-DDD': on([SUN], [600, 700, 100]), 'DDD-BBB': on([SUN], [800, 960, 160]) }, 3)
+    expect(r.hub?.category).toBe('shared')
+    expect(r.hub?.days.get(DAY)?.returns[1][0].trips[0]).toMatchObject({ kind: 'onestop', layover: 100 })
+    expect(r.hub?.days.get(DAY)?.returns[1][0].trips[0].legs.map((l) => l.from + l.to)).toEqual(['HUBDDD', 'DDDBBB'])
+  })
+  it('will not return on a flight that leaves before an overnight arrival', () => {
+    const late: MonthData = { 'AAA-HUB': daily([1400, 330, 370]) }
+    expect(run({ 'HUB-AAA': on([SAT], [345, 420, 150]) }, 1, ['AAA'], late).hub).toBeUndefined()
+    expect(run({ 'HUB-AAA': on([SAT], [600, 660, 150]) }, 1, ['AAA'], late).hub?.category).toBe('gold')
+  })
+  it('does not ask a host to fly home', () => {
+    expect(run({ 'HUB-AAA': on([SUN], [900, 960, 150]) }, 3, ['AAA', 'HUB']).hub?.category).toBe('gold')
   })
 })
 
@@ -70,9 +136,47 @@ describe('published data', () => {
         for (const s of slots) if (s) for (const f of s[1]) expect(f[2] > 20 && f[2] < 480 && f[0] < 1440 && f[1] < 1440, route + f).toBe(true)
       }
   })
+  it('every way home really runs from the place to the right city', () => {
+    const homes = ['DEN', 'PHL', 'ATL']
+    for (const nights of [1, 3]) {
+      const t = performance.now()
+      const r = explore(a, homes, ['2027-01-12', '2027-01-15'], { ...opt, minConfidence: 'maybe' }, nights)
+      console.log(nights, 'nights:', r.destinations.filter((d) => ['gold', 'shared', 'separate', 'unsure'].includes(d.category)).length, 'shared, stranding', r.stranding.map((p) => p.city).join(', '), Math.round(performance.now() - t), 'ms')
+      for (const d of r.destinations) for (const [day, res] of d.days) homes.forEach((h, i) => {
+        expect(Array.isArray(res.trips[i])).toBe(res.returns[i].length > 0)
+        for (const w of res.returns[i]) for (const trip of w.trips) {
+          expect(w.day > day).toBe(true)
+          expect(d.place.airports).toContain(trip.legs[0].from)
+          expect(a.places.get(h)!.airports).toContain(trip.legs[trip.legs.length - 1].to)
+          if (trip.legs.length > 1) expect(real[trip.legs[0].to][3]).toBe(real[trip.legs[1].from][3])
+        }
+      })
+    }
+  })
+  it('offers every origin as a destination for the other origins', () => {
+    const homes = ['DEN', 'PHL', 'ATL']
+    for (const nights of [0, 1, 3]) {
+      const { destinations } = explore(a, homes, ['2027-01-15'], { ...opt, minConfidence: 'maybe' }, nights)
+      homes.forEach((h, i) => {
+        const d = destinations.find((x) => x.place.id === h)!
+        expect(d, `${h} after ${nights}`).toBeDefined()
+        const day = d.days.get('2027-01-15')!
+        expect(day.trips[i]).toBe('home')
+        homes.forEach((_, k) => { if (k !== i) expect(Array.isArray(day.trips[k])).toBe(true) })
+      })
+    }
+  })
+  it('stays fast at the limits', () => {
+    const t = performance.now()
+    const days = Array.from({ length: 7 }, (_, i) => `2027-01-${10 + i}`)
+    explore(a, ['DEN', 'PHL', 'ATL', 'CHI', 'LAS', 'NYC'], days, { ...opt, maxLayover: 720 }, 7)
+    const ms = performance.now() - t
+    console.log('six homes, seven days, seven nights:', Math.round(ms), 'ms')
+    expect(ms).toBeLessThan(4000)
+  })
   it('finds shared places quickly', () => {
     const t = performance.now()
-    const res = explore(a, ['DEN', 'PHL', 'ATL'], ['2027-01-15'], { ...opt, minConfidence: 'maybe' })
+    const { destinations: res } = explore(a, ['DEN', 'PHL', 'ATL'], ['2027-01-15'], { ...opt, minConfidence: 'maybe' })
     console.log(res.length, 'destinations', Math.round(performance.now() - t), 'ms', res.slice(0, 12).map((d) => `${d.place.city}:${d.category}`).join(', '))
     expect(res.filter((d) => d.category === 'gold').length).toBeGreaterThan(3)
   })

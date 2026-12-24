@@ -1,18 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { addDays, CATEGORY_RANK, type Category, type Confidence, type Destination, explore, type Kind, type Options, parseDay, type Place, toIso, type Trip } from './engine'
+import { addDays, CATEGORY_RANK, type Category, type Confidence, type Destination, easiestBack, everyone, type Exploration, explore, type Kind, type Options, parseDay, type Place, returnDays, toIso, type Trip } from './engine'
 import MapView, { type Layout } from './MapView'
 import { CATEGORIES, clock, CONFIDENCES, duration, HOME_LETTERS, isPeak, KINDS, SHAPES } from './theme'
 import { useAtlas } from './useAtlas'
 
 const MAX_HOMES = 6
 const MAX_DAYS = 7
+const NIGHTS = [1, 2, 3, 4, 5, 7]
 type Scope = 'all' | 'overlap' | 'any'
 
 function readHash(today: string) {
   const q = new URLSearchParams(location.hash.slice(1))
   const list = (k: string) => [...new Set((q.get(k) ?? '').split(',').filter(Boolean))]
   const days = list('on').filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && toIso(parseDay(d)) === d && d >= today).sort().slice(0, MAX_DAYS)
-  return { homes: q.has('from') ? list('from').slice(0, MAX_HOMES) : ['DEN', 'PHL', 'ATL'], days }
+  const back = Number(q.get('back') ?? 3)
+  return { nights: back === 0 || NIGHTS.includes(back) ? back : 3, homes: q.has('from') ? list('from').slice(0, MAX_HOMES) : ['DEN', 'PHL', 'ATL'], days }
 }
 
 const dayName = (iso: string, long = false) =>
@@ -92,24 +94,31 @@ function DayPicker({ today, days, onChange }: { today: string; days: string[]; o
   )
 }
 
-function TripLine({ trip, day }: { trip: Trip; day: string }) {
+const flightsLink = (from: string, to: string, day: string) =>
+  `https://www.google.com/travel/flights?q=${encodeURIComponent(`Frontier flights from ${from} to ${to} on ${day} one way`)}`
+
+function TripLine({ trip, day, showDay }: { trip: Trip; day: string; showDay?: boolean }) {
   const first = trip.legs[0], last = trip.legs[trip.legs.length - 1]
-  const query = encodeURIComponent(`Frontier flights from ${first.from} to ${last.to} on ${day} one way`)
+  const perWeek = trip.legs.find((l) => l.perWeek !== undefined)?.perWeek
+  const changes = trip.legs.length > 1 && first.to !== last.from
   return (
     <li>
       <span className="dot" style={{ background: KINDS[trip.kind].color }} />
       <div>
-        <b>{first.from}{trip.legs.length > 1 ? ` → ${last.from}` : ''} → {last.to}</b>{' '}
+        {showDay && <strong>{dayName(day)}: </strong>}
+        <b>{first.from}{trip.legs.length > 1 && ` → ${first.to}`}{changes && `, then ${last.from}`} → {last.to}</b>{' '}
         {trip.kind === 'intl'
-          ? <>about {Math.max(1, Math.round(last.perWeek!))} a week, days not published</>
-          : <>~{clock(first.flight![0])} to {clock(last.flight![1])}{last.flight![1] < last.flight![0] && ' next day'} · {duration(trip.total!)}{trip.layover !== undefined && ` (${duration(trip.layover)} layover)`}</>}
-        <small>{trip.kind === 'intl' ? 'Unconfirmed' : `${CONFIDENCES[trip.confidence].label}, ${CONFIDENCES[trip.confidence].odds}${trip.legs.length > 1 ? ' per flight' : ''}`} · <a href={`https://www.google.com/travel/flights?q=${query}`} target="_blank" rel="noreferrer">Check flights</a></small>
+          ? <>about {Math.max(1, Math.round(perWeek!))} a week, days not published</>
+          : <>~{clock(first.flight![0])} to {clock(last.flight![1])}{last.flight![1] < last.flight![0] && ' next day'} · {duration(trip.total!)}{trip.layover !== undefined && ` (${duration(trip.layover)} ${changes ? 'to change airports' : 'layover'})`}</>}
+        <small>{trip.kind === 'intl' ? 'Unconfirmed' : `${CONFIDENCES[trip.confidence].label}, ${CONFIDENCES[trip.confidence].odds}${trip.legs.length > 1 ? ' per flight' : ''}`} · {trip.kind === 'separate'
+          ? <>Book separately: {trip.legs.map((l, i) => <span key={i}>{i > 0 && ' and '}<a href={flightsLink(l.from, l.to, day)} target="_blank" rel="noreferrer">{l.from} to {l.to}</a></span>)}</>
+          : <a href={flightsLink(first.from, last.to, day)} target="_blank" rel="noreferrer">Check flights</a>}</small>
       </div>
     </li>
   )
 }
 
-function Detail({ dest, homes, places, onClose }: { dest: Destination; homes: string[]; places: Map<string, Place>; onClose: () => void }) {
+function Detail({ dest, homes, places, nights, onClose }: { dest: Destination; homes: string[]; places: Map<string, Place>; nights: number; onClose: () => void }) {
   const best = [...dest.days].sort((a, b) => CATEGORY_RANK[a[1].category] - CATEGORY_RANK[b[1].category] || a[0].localeCompare(b[0]))
   return (
     <section className="detail" aria-live="polite">
@@ -118,14 +127,23 @@ function Detail({ dest, homes, places, onClose }: { dest: Destination; homes: st
       {best.map(([day, result]) => (
         <div key={day} className="day">
           <h3><Badge category={result.category} />{dayName(day, true)}{isPeak(day) && <em>Peak day</em>}</h3>
-          <p>{CATEGORIES[result.category].label(homes.length)}</p>
+          <p>{CATEGORIES[result.category].label(homes.length, nights > 0)}</p>
           {homes.map((h, i) => {
-            const trips = result.trips[i]
+            const trips = result.trips[i], ways = result.returns[i] ?? []
             return (
               <div key={h} className="from"><h4><b>{HOME_LETTERS[i]}</b>{places.get(h)!.city}</h4>
                 {trips === 'home' ? <p>Already there, so they're hosting.</p>
-                  : !trips ? <p>No match with these filters.</p>
-                    : <ul>{trips.slice(0, 3).map((t, k) => <TripLine key={k} trip={t} day={day} />)}{trips.length > 3 && <li className="more">and {trips.length - 3} more {trips.length === 4 ? 'option' : 'options'}</li>}</ul>}
+                  : result.stranded[i] ? <p className="stuck">Can fly in, but no way home by {dayName(toIso(addDays(parseDay(day), nights)))}.</p>
+                    : !trips ? <p>No match with these filters.</p>
+                      : <>
+                        {nights > 0 && <h5>Getting there</h5>}
+                        <ul>{trips.slice(0, 3).map((t, k) => <TripLine key={k} trip={t} day={day} />)}{trips.length > 3 && <li className="more">and {trips.length - 3} more {trips.length === 4 ? 'option' : 'options'}</li>}</ul>
+                        {nights > 0 && <>
+                          <h5>Getting home</h5>
+                          <ul>{ways.slice(0, 3).map((w) => <TripLine key={w.day} trip={w.trips[0]} day={w.day} showDay />)}
+                            {ways.length > 3 && <li className="more">also {ways.slice(3).map((w) => dayName(w.day)).join('; ')}</li>}</ul>
+                        </>}
+                      </>}
               </div>
             )
           })}
@@ -140,16 +158,18 @@ export default function App() {
   const [initial] = useState(() => readHash(today))
   const [homes, setHomes] = useState(initial.homes)
   const [days, setDays] = useState(initial.days.length ? initial.days : [toIso(addDays(parseDay(today), 1))])
-  const [kinds, setKinds] = useState<Options['kinds']>({ nonstop: true, onestop: true, intl: true })
+  const [kinds, setKinds] = useState<Options['kinds']>({ nonstop: true, onestop: true, separate: true, intl: true })
   const [minConfidence, setMinConfidence] = useState<Confidence>('maybe')
-  const [maxLayover, setMaxLayover] = useState(300)
+  const [maxLayover, setMaxLayover] = useState(480)
+  const [nights, setNights] = useState(initial.nights)
   const [scope, setScope] = useState<Scope>('all')
   const [layout, setLayout] = useState<Layout>('map')
   const [selected, setSelected] = useState<string | null>(null)
   const [find, setFind] = useState('')
   const [copied, setCopied] = useState(false)
   const panel = useRef<HTMLElement>(null)
-  const { atlas, error, retry } = useAtlas(days)
+  const dates = useMemo(() => [...new Set(days.flatMap((d) => [d, ...returnDays(d, nights)]))], [days, nights])
+  const { atlas, error, retry } = useAtlas(dates)
 
 
   const places = useMemo(() => {
@@ -159,30 +179,31 @@ export default function App() {
   }, [atlas])
   const validHomes = useMemo(() => (atlas ? homes.filter((h) => atlas.places.has(h)) : []), [atlas, homes])
   useEffect(() => {
-    if (atlas) history.replaceState(null, '', `#from=${validHomes.join()}&on=${days.join()}`)
-  }, [atlas, validHomes, days])
-  const ready = atlas && days.every((d) => atlas.months.has(parseDay(d).getMonth() + 1))
+    if (atlas) history.replaceState(null, '', `#from=${validHomes.join()}&on=${days.join()}&back=${nights}`)
+  }, [atlas, validHomes, days, nights])
+  const ready = atlas && dates.every((d) => atlas.months.has(parseDay(d).getMonth() + 1))
 
   // While another month loads, keep showing the last results so the map doesn't blank or lose its zoom.
-  const last = useRef<{ homes: string[]; found: Destination[] } | null>(null)
-  const current = useMemo(() => (ready ? { homes: validHomes, found: explore(atlas, validHomes, days, { kinds, minConfidence, maxLayover }) } : null),
-    [ready, atlas, validHomes, days, kinds, minConfidence, maxLayover])
+  const last = useRef<(Exploration & { homes: string[]; nights: number }) | null>(null)
+  const current = useMemo(() => (ready ? { homes: validHomes, nights, ...explore(atlas, validHomes, days, { kinds, minConfidence, maxLayover }, nights) } : null),
+    [ready, atlas, validHomes, days, nights, kinds, minConfidence, maxLayover])
   useEffect(() => { if (current) last.current = current }, [current])
   const result = current ?? last.current
   const from = useMemo(() => result?.homes ?? [], [result])
-  const found = useMemo(() => result?.found ?? [], [result])
-  const shown = useMemo(() => found.filter((d) => from.length < 2 || scope === 'any' || (scope === 'overlap' ? d.category !== 'solo' : CATEGORY_RANK[d.category] <= 2)),
+  const found = useMemo(() => result?.destinations ?? [], [result])
+  const shown = useMemo(() => found.filter((d) => from.length < 2 || scope === 'any' || (scope === 'overlap' ? d.category !== 'solo' : everyone(d.category))),
     [found, scope, from])
   const listed = shown.filter((d) => `${d.place.city} ${d.place.airports.join(' ')}`.toLowerCase().includes(find.trim().toLowerCase()))
   const picked = shown.find((d) => d.place.id === selected) ?? null
   const counts = shown.reduce<Partial<Record<Category, number>>>((c, d) => ({ ...c, [d.category]: (c[d.category] ?? 0) + 1 }), {})
+  const checked = (result?.nights ?? 0) > 0
   const pickedId = picked?.place.id
   useEffect(() => {
     if (pickedId) panel.current?.querySelector('.results')?.scrollIntoView({ block: 'start' })
   }, [pickedId])
   const legend = from.length > 0 && (
     <ul className="legend" aria-label="Legend">
-      {(Object.keys(CATEGORIES) as Category[]).filter((c) => counts[c]).map((c) => <li key={c}><Badge category={c} />{CATEGORIES[c].label(from.length)} <b>{counts[c]}</b></li>)}
+      {(Object.keys(CATEGORIES) as Category[]).filter((c) => counts[c]).map((c) => <li key={c}><Badge category={c} />{CATEGORIES[c].label(from.length, checked)} <b>{counts[c]}</b></li>)}
     </ul>
   )
   const share = async () => {
@@ -208,6 +229,14 @@ export default function App() {
           <p className="lede">Where can everyone fly on Frontier with a GoWild pass, on the same day?</p>
           {atlas && <HomePicker places={places} homes={validHomes} onChange={(h) => { setHomes(h); setSelected(null) }} />}
           <DayPicker today={today} days={days} onChange={setDays} />
+          <section>
+            <h2><label htmlFor="nights">Getting home</label></h2>
+            <select id="nights" value={nights} onChange={(e) => setNights(Number(e.target.value))}>
+              {NIGHTS.map((n) => <option key={n} value={n}>{n === 1 ? 'Everyone can fly home after 1 night' : `Everyone can fly home within ${n} nights`}</option>)}
+              <option value={0}>Don't check return flights</option>
+            </select>
+            {nights > 0 && <p className="note">Checked separately for each city. People can go home on different days.</p>}
+          </section>
           <details>
             <summary>Filters</summary>
             <fieldset><legend>Connections</legend>
@@ -230,7 +259,7 @@ export default function App() {
             {error ? <p className="empty">The flight data didn't load. <button className="link" onClick={retry}>Try again</button></p>
               : !atlas || !result ? <p className="empty">Unfolding the map…</p>
                 : !from.length ? <p className="empty">Add a home city to see where it leads.</p>
-                  : picked ? <Detail dest={picked} homes={from} places={atlas.places} onClose={() => setSelected(null)} />
+                  : picked ? <Detail dest={picked} nights={result.nights} homes={from} places={atlas.places} onClose={() => setSelected(null)} />
                     : (
                       <section>
                         <h2>{shown.length} {shown.length === 1 ? 'place' : 'places'} {from.length > 1 && scope === 'all' ? 'you can all reach' : 'to go'}</h2>
@@ -241,15 +270,25 @@ export default function App() {
                           </div>
                         )}
                         {shown.length > 8 && <input id="find" type="search" placeholder="Find a destination" aria-label="Find a destination" value={find} onChange={(e) => setFind(e.target.value)} />}
-                        {!shown.length && <p className="empty">Nothing matches. Try another day, a longer layover, or places two or more of you can reach.</p>}
+                        {result.stranding.length > 0 && scope === 'all' && from.length > 0 && (
+                          <details className="stranding"><summary>{result.stranding.length} left out: no way home in time</summary>
+                            <p>{from.length > 1 ? 'You can all fly in, but at least one of you has' : 'You can fly in, but have'} no flight back within {result.nights === 1 ? '1 night' : `${result.nights} nights`}: {result.stranding.map((p) => p.city).join('; ')}.</p></details>
+                        )}
+                        {!shown.length && <p className="empty">Nothing matches. Try another day, more nights, a longer layover, or places two or more of you can reach.</p>}
                         <ul className="list">
                           {listed.map((d) => (
                             <li key={d.place.id}><button onClick={() => setSelected(d.place.id)}>
                               <Badge category={d.category} />
-                              <span className="name">{d.place.city}<small>{days.length > 1 ? `Best ${dayName(d.bestDay)}` : CATEGORIES[d.category].label(from.length)}{d.longest > 0 && ` · ${from.length > 1 ? 'longest ' : ''}${duration(d.longest)}`}</small></span>
+                              <span className="name">{d.place.city}<small>{days.length > 1 ? `Best ${dayName(d.bestDay)}` : CATEGORIES[d.category].label(from.length, checked)}{d.longest > 0 && ` · ${from.length > 1 ? 'longest ' : ''}${duration(d.longest)}`}</small></span>
                               <span className="who">{d.days.get(d.bestDay)!.trips.map((t, i) => {
-                                const what = t === 'home' ? 'lives here' : t ? KINDS[t[0].kind].label : 'no flight'
-                                return <i key={i} title={`${atlas.places.get(from[i])!.city}: ${what}`} aria-label={`${HOME_LETTERS[i]} ${what}`} style={t === 'home' ? { background: '#fff', borderColor: '#10333b' } : t ? { background: KINDS[t[0].kind].color } : undefined} className={t ? '' : 'none'}>{HOME_LETTERS[i]}</i>
+                                const day = d.days.get(d.bestDay)!
+                                const there = Array.isArray(t) ? t[0].kind : null
+                                const back = easiestBack(day.returns[i])
+                                const what = t === 'home' ? 'lives here' : !there ? (day.stranded[i] ? 'no way home in time' : 'no flight')
+                                  : back && back !== there ? `${KINDS[there].label} there, ${KINDS[back].label} home` : KINDS[there].label
+                                const style = t === 'home' ? { background: '#fff', borderColor: '#10333b' }
+                                  : there ? { background: `linear-gradient(90deg, ${KINDS[there].color} 50%, ${KINDS[back ?? there].color} 50%)` } : undefined
+                                return <i key={i} title={`${atlas.places.get(from[i])!.city}: ${what}`} aria-label={`${HOME_LETTERS[i]} ${what}`} style={style} className={t ? '' : 'none'}>{HOME_LETTERS[i]}</i>
                               })}</span>
                             </button></li>
                           ))}
@@ -258,7 +297,8 @@ export default function App() {
                     )}
           </div>
           <footer>
-            <p>This is a forecast, not live seats. It compares {atlas ? parseDay(`${atlas.recentMonth}-01`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) : 'the latest month'} with last year's flights in the month you're travelling, using US Bureau of Transportation Statistics records. Times are from those past flights. Always confirm with <a href="https://www.flyfrontier.com/" target="_blank" rel="noreferrer">Frontier</a>, including whether a connection sells as one GoWild fare.</p>
+            <p>This is a forecast, not live seats. It compares {atlas ? parseDay(`${atlas.recentMonth}-01`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) : 'the latest month'} with last year's flights in the month you're travelling, using US Bureau of Transportation Statistics records. Times are from those past flights. Always confirm with <a href="https://www.flyfrontier.com/" target="_blank" rel="noreferrer">Frontier</a>, including the flight home.</p>
+            <p>Whether two flights sell as one trip is our estimate: a wait of 4 hours or less at one airport counts as 1 stop. Longer waits and airport changes count as separate bookings, where a delay on the first flight won't protect the second.</p>
             <p>Peak days are from Frontier's 2027 pass; other passes may have blackout dates. An unofficial fan project, not affiliated with Frontier Airlines.</p>
           </footer>
         </div>

@@ -86,7 +86,7 @@ function graphPositions(homes: string[], destinations: Destination[], width: num
     const angle = i * 2.39996
     let tx = cx, ty = cy
     if (homes.length === 1) {
-      const ring = d.category === 'gold' ? 0.45 : d.category === 'shared' ? 0.95 : 1.15
+      const ring = d.category === 'gold' ? 0.45 : d.category === 'shared' ? 0.8 : d.category === 'separate' ? 1 : 1.15
       tx += Math.cos(angle) * rx * ring
       ty += Math.sin(angle) * ry * ring
     } else if (d.category === 'some' || d.category === 'solo') {
@@ -113,7 +113,7 @@ function arc([x1, y1]: Point, [x2, y2]: Point) {
 }
 
 interface Edge { a: string; b: string; kind: Kind; key: string }
-const EDGE_ORDER: Kind[] = ['intl', 'onestop', 'nonstop']
+const EDGE_ORDER: Kind[] = ['intl', 'separate', 'onestop', 'nonstop']
 
 function edgesFor(atlas: Atlas, destinations: Destination[]): Edge[] {
   const edges = new Map<string, Edge>()
@@ -122,7 +122,7 @@ function edgesFor(atlas: Atlas, destinations: Destination[]): Edge[] {
     for (const trips of d.days.get(d.bestDay)!.trips) {
       if (!Array.isArray(trips)) continue
       for (const leg of trips[0].legs) {
-        const kind: Kind = leg.perWeek !== undefined ? 'intl' : trips[0].legs.length > 1 ? 'onestop' : 'nonstop'
+        const kind: Kind = leg.perWeek !== undefined ? 'intl' : trips[0].legs.length === 1 ? 'nonstop' : trips[0].kind === 'separate' ? 'separate' : 'onestop'
         const a = metro(leg.from), b = metro(leg.to), key = `${a}-${b}`
         const old = edges.get(key)
         if (!old || EDGE_ORDER.indexOf(kind) > EDGE_ORDER.indexOf(old.kind)) edges.set(key, { a, b, kind, key })
@@ -195,7 +195,8 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
   }
 
   const focus = hover ?? selected
-  const focusHome = focus && homes.includes(focus)
+  // Hovering a home shows where it can go; selecting one treats it as a destination for the others.
+  const focusHome = focus && homes.includes(focus) && focus !== selected
   const focusDest = focus && destinations.find((d) => d.place.id === focus)
   const lit = useMemo(() => {
     if (!focus) return null
@@ -225,7 +226,7 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
     }
     for (const h of homes) { const [x, y] = at(h); placed.push([x - 13, y - 13, x + 13, y + 13]) }
     for (const h of homes) tryPlace(h, atlas.places.get(h)!.city, h === focus, 18, 8.6)
-    if (focusDest && !focusHome) tryPlace(focusDest.place.id, focusDest.place.city, true)
+    if (focusDest && !homes.includes(focusDest.place.id)) tryPlace(focusDest.place.id, focusDest.place.city, true)
     for (const d of visible) { const [x, y] = at(d.place.id); placed.push([x - 7, y - 7, x + 7, y + 7]) }
     for (const d of visible) if (d.place.id !== focus) tryPlace(d.place.id, d.place.city, false)
     return show
@@ -265,11 +266,13 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
         {homes.map((h, i) => {
           const [x, y] = at(h)
           const side = labels.get(h)
+          const dest = destinations.find((d) => d.place.id === h)
           return (
             <g key={h} className="dest" transform={`translate(${x} ${y})`} onMouseEnter={() => setHover(h)} onMouseLeave={() => setHover(null)}
-              onClick={(e) => { e.stopPropagation(); if (destinations.some((d) => d.place.id === h)) onSelect(h) }}>
-              <circle r="13" className="home-pin" />
+              onClick={(e) => { e.stopPropagation(); if (dest) onSelect(h) }}>
+              <circle r="13" className={selected === h ? 'home-pin picked-home' : 'home-pin'} />
               <text className="home-letter" textAnchor="middle" y="5">{HOME_LETTERS[i]}</text>
+              {dest && <path d={SHAPES[dest.category]} fill={CATEGORIES[dest.category].color} className="home-mark" transform="translate(11 -12)" />}
               {side && <text className="label home-name" textAnchor={side} x={side === 'start' ? 18 : -18} y="5">{atlas.places.get(h)!.city}</text>}
             </g>
           )

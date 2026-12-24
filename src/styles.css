@@ -60,7 +60,7 @@ input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--ink); }
 .name { flex: 1; font-weight: 600; line-height: 1.2; }
 .name small { display: block; font-size: 14px; font-weight: 400; color: var(--soft); }
 .who { display: flex; gap: 3px; }
-.who i { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font: 600 13px/1 Barlow, sans-serif; color: var(--ink); border: 1.5px solid transparent; }
+.who i { background-origin: border-box; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font: 600 13px/1 Barlow, sans-serif; color: var(--ink); border: 1.5px solid transparent; }
 .who .none { border: 1.5px dashed #8ba08a; color: #6a8078; }
 .empty { padding: 16px; background: var(--paper-2); border-radius: 10px; margin: 0 0 16px; }
 .link { border: 0; background: none; padding: 0; text-decoration: underline; font-weight: 600; }
@@ -73,6 +73,13 @@ input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--ink); }
 .day p { margin: 3px 0 12px; color: var(--soft); }
 .from h4 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 16px; }
 .from h4 b { background: var(--ink); color: var(--cream); }
+.from h5 { margin: 8px 0 5px 8px; font-size: 14px; color: var(--soft); }
+.stuck { color: #a5301a !important; font-weight: 600; }
+#nights { width: 100%; }
+label[for] { cursor: pointer; }
+.stranding { border: 0; padding: 0; margin: 0; }
+.stranding summary { font-size: 16px; }
+.stranding p { margin: 0 0 6px; color: var(--soft); }
 .from li { display: flex; gap: 10px; margin: 0 0 10px 8px; }
 .from .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; margin-top: 7px; box-shadow: 0 0 0 1.5px var(--ink); }
 .from small { display: block; font-size: 14px; color: var(--soft); }
@@ -94,6 +101,8 @@ a { color: inherit; }
 .label { font: 600 14px 'Barlow Condensed', sans-serif; fill: #e8f1de; stroke: #0c343d; stroke-width: 3.5px; paint-order: stroke; stroke-linejoin: round; pointer-events: none; }
 .label.strong { fill: #ffe39a; font-size: 15px; }
 .home-pin { fill: var(--orange); stroke: var(--cream); stroke-width: 3; }
+.picked-home { stroke: #fff; stroke-width: 5; }
+.home-mark { stroke: #0a2e37; stroke-width: 2.5; stroke-linejoin: round; paint-order: stroke; }
 .home-letter { font: 600 15px Barlow, sans-serif; fill: #fff; pointer-events: none; }
 .label.home-name { font-size: 17px; fill: #fff; }
 .top { position: absolute; top: 14px; left: 14px; right: 14px; display: flex; justify-content: space-between; pointer-events: none; }

@@ -10,11 +10,23 @@ It is a static site with no backend, accounts or API keys. It is unofficial and 
 |---|---|---|
 | Gold | Nonstop | Everyone can get there nonstop |
 | Coral | 1 stop | Everyone can get there, at least one with a stop |
+| Pink | 2 flights, booked separately | Everyone can, but someone needs two bookings |
 | Lilac | International, days unconfirmed | Everyone can, if the operating days line up |
 | Blue | | Some of you can |
 | Pale green | | Only one of you can |
 
-Nearby airports count as one city (for example JFK, LaGuardia, Newark and Islip), but a connection always uses a single airport.
+Nearby airports count as one city (for example JFK, LaGuardia, Newark and Islip).
+
+### Getting home
+
+By default a place only counts for someone if they can also fly back to their own home city within 3 nights. You can change the number of nights or turn the check off. Each origin is checked separately, people may return on different days, and the color reflects the hardest journey in either direction. Places that everyone can reach but not everyone can leave in time are listed as left out.
+
+### One stop or separate bookings?
+
+The flight records don't say which connections Frontier sells as one trip, so this is an estimate:
+
+- **1 stop:** same airport, 1 to 4 hour layover.
+- **Booked separately:** a layover over 4 hours, or a change of airport within one city with at least 3 hours. A delay on the first flight won't protect the second.
 
 ## This is a forecast, not live availability
 
@@ -34,7 +46,7 @@ Things to know:
 - Times come from the most recent matching past flight and will drift.
 - BTS publishes only monthly counts for international routes, so those have no days or times.
 - Routes too new to appear in the records are missing.
-- 1-stop trips are built here from two flights with at least a 60 minute layover. Frontier may not sell every one as a single fare.
+- Connections happen within one day; overnight layovers aren't included.
 - Very long detours are left out.
 - Peak days are those Frontier lists for the 2027 pass.
 
