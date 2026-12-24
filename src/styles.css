@@ -106,6 +106,7 @@ a { color: inherit; }
 .legend li { display: flex; align-items: center; gap: 6px; }
 .legend .badge { width: 26px; height: 26px; background: none; }
 .legend b { margin-left: auto; padding-left: 10px; }
+.results .legend { display: none; }
 .zoom { position: absolute; right: 14px; bottom: 14px; display: grid; gap: 4px; }
 .zoom button { width: 44px; height: 44px; border: 0; border-radius: 10px; background: #0a2e37; color: var(--cream); font-size: 22px; line-height: 1; }
 .zoom .fit { font-size: 15px; font-weight: 600; }
@@ -117,7 +118,7 @@ a { color: inherit; }
   aside { overflow: visible; }
   header svg { height: 120px; }
   .results { scroll-margin-top: calc(56svh + 12px); }
-  .legend { font-size: 14px; bottom: 8px; left: 8px; padding: 4px 10px 4px 4px; }
-  .legend .badge { width: 22px; height: 22px; padding: 4px; }
+  .stage .legend { display: none; }
+  .results .legend { display: block; position: static; background: var(--sea); color: var(--cream); margin-bottom: 10px; }
   .zoom button:not(.fit) { display: none; }
 }

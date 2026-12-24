@@ -151,7 +151,6 @@ export default function App() {
   const panel = useRef<HTMLElement>(null)
   const { atlas, error, retry } = useAtlas(days)
 
-  useEffect(() => { history.replaceState(null, '', `#from=${homes.join()}&on=${days.join()}`) }, [homes, days])
 
   const places = useMemo(() => {
     if (!atlas) return []
@@ -159,19 +158,33 @@ export default function App() {
     return [...atlas.places.values()].filter((p) => domestic.has(p.id)).sort((a, b) => a.city.localeCompare(b.city))
   }, [atlas])
   const validHomes = useMemo(() => (atlas ? homes.filter((h) => atlas.places.has(h)) : []), [atlas, homes])
+  useEffect(() => {
+    if (atlas) history.replaceState(null, '', `#from=${validHomes.join()}&on=${days.join()}`)
+  }, [atlas, validHomes, days])
   const ready = atlas && days.every((d) => atlas.months.has(parseDay(d).getMonth() + 1))
 
-  const found = useMemo(() => (ready ? explore(atlas, validHomes, days, { kinds, minConfidence, maxLayover }) : []),
+  // While another month loads, keep showing the last results so the map doesn't blank or lose its zoom.
+  const last = useRef<{ homes: string[]; found: Destination[] } | null>(null)
+  const current = useMemo(() => (ready ? { homes: validHomes, found: explore(atlas, validHomes, days, { kinds, minConfidence, maxLayover }) } : null),
     [ready, atlas, validHomes, days, kinds, minConfidence, maxLayover])
-  const shown = useMemo(() => found.filter((d) => validHomes.length < 2 || scope === 'any' || (scope === 'overlap' ? d.category !== 'solo' : CATEGORY_RANK[d.category] <= 2)),
-    [found, scope, validHomes])
+  useEffect(() => { if (current) last.current = current }, [current])
+  const result = current ?? last.current
+  const from = useMemo(() => result?.homes ?? [], [result])
+  const found = useMemo(() => result?.found ?? [], [result])
+  const shown = useMemo(() => found.filter((d) => from.length < 2 || scope === 'any' || (scope === 'overlap' ? d.category !== 'solo' : CATEGORY_RANK[d.category] <= 2)),
+    [found, scope, from])
   const listed = shown.filter((d) => `${d.place.city} ${d.place.airports.join(' ')}`.toLowerCase().includes(find.trim().toLowerCase()))
   const picked = shown.find((d) => d.place.id === selected) ?? null
   const counts = shown.reduce<Partial<Record<Category, number>>>((c, d) => ({ ...c, [d.category]: (c[d.category] ?? 0) + 1 }), {})
-  const select = (id: string | null) => {
-    setSelected(id)
-    if (id) panel.current?.querySelector('.results')?.scrollIntoView({ block: 'start' })
-  }
+  const pickedId = picked?.place.id
+  useEffect(() => {
+    if (pickedId) panel.current?.querySelector('.results')?.scrollIntoView({ block: 'start' })
+  }, [pickedId])
+  const legend = from.length > 0 && (
+    <ul className="legend" aria-label="Legend">
+      {(Object.keys(CATEGORIES) as Category[]).filter((c) => counts[c]).map((c) => <li key={c}><Badge category={c} />{CATEGORIES[c].label(from.length)} <b>{counts[c]}</b></li>)}
+    </ul>
+  )
   const share = async () => {
     try { await navigator.clipboard.writeText(location.href); setCopied(true); setTimeout(() => setCopied(false), 2000) }
     catch { prompt('Copy this link', location.href) }
@@ -215,13 +228,14 @@ export default function App() {
 
           <div className="results">
             {error ? <p className="empty">The flight data didn't load. <button className="link" onClick={retry}>Try again</button></p>
-              : !ready ? <p className="empty">Unfolding the map…</p>
-                : !validHomes.length ? <p className="empty">Add a home city to see where it leads.</p>
-                  : picked ? <Detail dest={picked} homes={validHomes} places={atlas.places} onClose={() => setSelected(null)} />
+              : !atlas || !result ? <p className="empty">Unfolding the map…</p>
+                : !from.length ? <p className="empty">Add a home city to see where it leads.</p>
+                  : picked ? <Detail dest={picked} homes={from} places={atlas.places} onClose={() => setSelected(null)} />
                     : (
                       <section>
-                        <h2>{shown.length} {shown.length === 1 ? 'place' : 'places'} {validHomes.length > 1 && scope === 'all' ? 'you can all reach' : 'to go'}</h2>
-                        {validHomes.length > 1 && (
+                        <h2>{shown.length} {shown.length === 1 ? 'place' : 'places'} {from.length > 1 && scope === 'all' ? 'you can all reach' : 'to go'}</h2>
+                        {legend}
+                        {from.length > 1 && (
                           <div className="tabs" role="group" aria-label="Which places to show">
                             {([['all', 'All of us'], ['overlap', 'Two or more'], ['any', 'Anyone']] as const).map(([v, l]) => <button key={v} aria-pressed={scope === v} onClick={() => setScope(v)}>{l}</button>)}
                           </div>
@@ -230,12 +244,12 @@ export default function App() {
                         {!shown.length && <p className="empty">Nothing matches. Try another day, a longer layover, or places two or more of you can reach.</p>}
                         <ul className="list">
                           {listed.map((d) => (
-                            <li key={d.place.id}><button onClick={() => select(d.place.id)}>
+                            <li key={d.place.id}><button onClick={() => setSelected(d.place.id)}>
                               <Badge category={d.category} />
-                              <span className="name">{d.place.city}<small>{days.length > 1 ? `Best ${dayName(d.bestDay)}` : CATEGORIES[d.category].label(validHomes.length)}{d.longest > 0 && ` · ${validHomes.length > 1 ? 'longest ' : ''}${duration(d.longest)}`}</small></span>
+                              <span className="name">{d.place.city}<small>{days.length > 1 ? `Best ${dayName(d.bestDay)}` : CATEGORIES[d.category].label(from.length)}{d.longest > 0 && ` · ${from.length > 1 ? 'longest ' : ''}${duration(d.longest)}`}</small></span>
                               <span className="who">{d.days.get(d.bestDay)!.trips.map((t, i) => {
                                 const what = t === 'home' ? 'lives here' : t ? KINDS[t[0].kind].label : 'no flight'
-                                return <i key={i} title={`${atlas.places.get(validHomes[i])!.city}: ${what}`} aria-label={`${HOME_LETTERS[i]} ${what}`} style={t === 'home' ? { background: '#fff', borderColor: '#10333b' } : t ? { background: KINDS[t[0].kind].color } : undefined} className={t ? '' : 'none'}>{HOME_LETTERS[i]}</i>
+                                return <i key={i} title={`${atlas.places.get(from[i])!.city}: ${what}`} aria-label={`${HOME_LETTERS[i]} ${what}`} style={t === 'home' ? { background: '#fff', borderColor: '#10333b' } : t ? { background: KINDS[t[0].kind].color } : undefined} className={t ? '' : 'none'}>{HOME_LETTERS[i]}</i>
                               })}</span>
                             </button></li>
                           ))}
@@ -244,22 +258,18 @@ export default function App() {
                     )}
           </div>
           <footer>
-            <p>This is a forecast, not live seats. It compares {atlas ? parseDay(`${atlas.recentMonth}-01`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) : 'the latest month'} with the same month last year, using US Bureau of Transportation Statistics records. Times are from those past flights. Always confirm with <a href="https://www.flyfrontier.com/" target="_blank" rel="noreferrer">Frontier</a>, including whether a connection sells as one GoWild fare.</p>
+            <p>This is a forecast, not live seats. It compares {atlas ? parseDay(`${atlas.recentMonth}-01`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) : 'the latest month'} with last year's flights in the month you're travelling, using US Bureau of Transportation Statistics records. Times are from those past flights. Always confirm with <a href="https://www.flyfrontier.com/" target="_blank" rel="noreferrer">Frontier</a>, including whether a connection sells as one GoWild fare.</p>
             <p>Peak days are from Frontier's 2027 pass; other passes may have blackout dates. An unofficial fan project, not affiliated with Frontier Airlines.</p>
           </footer>
         </div>
       </aside>
       <div className="stage">
-        {ready && <MapView atlas={atlas} homes={validHomes} destinations={shown} layout={layout} selected={picked?.place.id ?? null} onSelect={select} />}
+        {atlas && result && <MapView atlas={atlas} homes={from} destinations={shown} layout={layout} selected={picked?.place.id ?? null} onSelect={setSelected} />}
         <div className="top">
           <div className="tabs dark" role="group" aria-label="View"><button aria-pressed={layout === 'map'} onClick={() => setLayout('map')}>Map</button><button aria-pressed={layout === 'graph'} onClick={() => setLayout('graph')}>Graph</button></div>
           <button className="share" onClick={share}>{copied ? 'Link copied' : 'Share plan'}</button>
         </div>
-        {validHomes.length > 0 && (
-          <ul className="legend" aria-label="Legend">
-            {(Object.keys(CATEGORIES) as Category[]).filter((c) => counts[c]).map((c) => <li key={c}><Badge category={c} />{CATEGORIES[c].label(validHomes.length)} <b>{counts[c]}</b></li>)}
-          </ul>
-        )}
+        {legend}
       </div>
     </main>
   )

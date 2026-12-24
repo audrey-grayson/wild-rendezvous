@@ -71,8 +71,10 @@ function projection(width: number, height: number, atlas: Atlas) {
 
 /** Homes sit on a ring; places gather between the homes that can reach them. */
 function graphPositions(homes: string[], destinations: Destination[], width: number, height: number): Positions {
-  const cx = width / 2, cy = height / 2
-  const rx = width * 0.37, ry = height * 0.37
+  // On phones the view buttons span the top, so keep the graph below them.
+  const top = width < 700 ? 84 : 0, bottom = width < 700 ? 34 : 0
+  const cx = width / 2, cy = top + (height - top - bottom) / 2
+  const rx = width * 0.37, ry = width < 700 ? (height - top - bottom) / 2 : height * 0.37
   const out: Positions = new Map()
   homes.forEach((h, i) => {
     const a = homes.length === 1 ? 0 : -Math.PI / 2 + (i * 2 * Math.PI) / homes.length + (homes.length === 2 ? Math.PI / 2 : 0)
@@ -100,7 +102,7 @@ function graphPositions(homes: string[], destinations: Destination[], width: num
   forceSimulation([...nodes, ...fixed]).stop()
     .force('x', forceX<N>((n) => n.tx).strength(0.06)).force('y', forceY<N>((n) => n.ty).strength(0.09))
     .force('hit', forceCollide<N>((n) => n.r * spread).iterations(3)).tick(220)
-  for (const n of nodes) out.set(n.id, [Math.max(20, Math.min(width - 20, n.x!)), Math.max(24, Math.min(height - 24, n.y!))])
+  for (const n of nodes) out.set(n.id, [Math.max(20, Math.min(width - 20, n.x!)), Math.max(top || 24, Math.min(height - 24, n.y!))])
   return out
 }
 
@@ -171,7 +173,9 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
       set(t === 1 ? target : from + (target - from) * (1 - (1 - t) ** 3))
       if (t < 1) frame = requestAnimationFrame(step)
     })
-    return () => cancelAnimationFrame(frame)
+    // Finish even where the browser throttles animation frames.
+    const done = setTimeout(() => { cancelAnimationFrame(frame); set(target) }, 800)
+    return () => { cancelAnimationFrame(frame); clearTimeout(done) }
   }, [layout])
 
   const project = useMemo(() => projection(width || 800, height || 600, atlas), [width, height, atlas])
@@ -205,12 +209,12 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
   const labels = useMemo(() => {
     const placed: [number, number, number, number][] = []
     const show = new Map<string, 'start' | 'end'>()
-    const tryPlace = (id: string, text: string, force: boolean) => {
+    const tryPlace = (id: string, text: string, force: boolean, gap = 11, char = 7.2) => {
       const [x, y] = at(id)
       if (!force && (x < 0 || y < 0 || x > width || y > height)) return
-      const w = text.length * 7.2 + 6
+      const w = text.length * char + 6
       for (const side of (x + w + 14 > width ? ['end', 'start'] : ['start', 'end']) as ('start' | 'end')[]) {
-        const l = side === 'start' ? x + 11 : x - 11 - w
+        const l = side === 'start' ? x + gap : x - gap - w
         const b: [number, number, number, number] = [l, y - 9, l + w, y + 9]
         if (force || (b[0] > 0 && b[2] < width && !placed.some((p) => b[0] < p[2] && b[2] > p[0] && b[1] < p[3] && b[3] > p[1]))) {
           placed.push(b)
@@ -219,7 +223,8 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
         }
       }
     }
-    for (const h of homes) { const [x, y] = at(h); placed.push([x - 15, y - 15, x + 15, y + 15]); tryPlace(h, atlas.places.get(h)!.city, true) }
+    for (const h of homes) { const [x, y] = at(h); placed.push([x - 13, y - 13, x + 13, y + 13]) }
+    for (const h of homes) tryPlace(h, atlas.places.get(h)!.city, h === focus, 18, 8.6)
     if (focusDest && !focusHome) tryPlace(focusDest.place.id, focusDest.place.city, true)
     for (const d of visible) { const [x, y] = at(d.place.id); placed.push([x - 7, y - 7, x + 7, y + 7]) }
     for (const d of visible) if (d.place.id !== focus) tryPlace(d.place.id, d.place.city, false)
@@ -259,13 +264,13 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
         })}
         {homes.map((h, i) => {
           const [x, y] = at(h)
-          const side = labels.get(h) ?? 'start'
+          const side = labels.get(h)
           return (
             <g key={h} className="dest" transform={`translate(${x} ${y})`} onMouseEnter={() => setHover(h)} onMouseLeave={() => setHover(null)}
               onClick={(e) => { e.stopPropagation(); if (destinations.some((d) => d.place.id === h)) onSelect(h) }}>
               <circle r="13" className="home-pin" />
               <text className="home-letter" textAnchor="middle" y="5">{HOME_LETTERS[i]}</text>
-              <text className="label home-name" textAnchor={side} x={side === 'start' ? 18 : -18} y="5">{atlas.places.get(h)!.city}</text>
+              {side && <text className="label home-name" textAnchor={side} x={side === 'start' ? 18 : -18} y="5">{atlas.places.get(h)!.city}</text>}
             </g>
           )
         })}
