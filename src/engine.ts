@@ -8,7 +8,7 @@ export type Confidence = 'solid' | 'maybe' | 'long'
 export const CONFIDENCE_RANK: Record<Confidence, number> = { solid: 0, maybe: 1, long: 2 }
 
 /**
- * 'separate' is two flights Frontier probably won't sell as one trip (long wait or a change of airport).
+ * 'separate' is two flights with a change of airport between them, so they need two bookings.
  * 'intl' trips include a leg whose operating days are not public.
  */
 export type Kind = 'nonstop' | 'onestop' | 'separate' | 'intl'
@@ -48,9 +48,8 @@ export interface Options {
   maxLayover: number
 }
 
-export const MIN_LAYOVER = 60
-/** Our estimate, not a Frontier rule: longer waits than this are treated as separate tickets. */
-export const MAX_SINGLE_TICKET_LAYOVER = 240
+/** Frontier has been seen selling 56 minute connections, so allow a little under that. */
+export const MIN_LAYOVER = 45
 /** Time to cross a city between two airports, with a fresh check-in. */
 export const MIN_AIRPORT_CHANGE = 180
 
@@ -184,7 +183,7 @@ export function reach(atlas: Atlas, net: Network, homeId: string, opt: Options, 
           for (const b of second.flights) {
             const layover = b[0] - a[1]
             if (layover < (sameAirport ? MIN_LAYOVER : MIN_AIRPORT_CHANGE) || layover > opt.maxLayover) continue
-            const kind = sameAirport && layover <= MAX_SINGLE_TICKET_LAYOVER ? 'onestop' : 'separate'
+            const kind = sameAirport ? 'onestop' : 'separate'
             add(place.id, { kind, confidence, layover, total: a[2] + layover + b[2], legs: [step(first, a), step(second, b)] })
           }
         }

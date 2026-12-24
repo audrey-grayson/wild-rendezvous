@@ -298,7 +298,7 @@ export default function App() {
           </div>
           <footer>
             <p>This is a forecast, not live seats. It compares {atlas ? parseDay(`${atlas.recentMonth}-01`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) : 'the latest month'} with last year's flights in the month you're travelling, using US Bureau of Transportation Statistics records. Times are from those past flights. Always confirm with <a href="https://www.flyfrontier.com/" target="_blank" rel="noreferrer">Frontier</a>, including the flight home.</p>
-            <p>Whether two flights sell as one trip is our estimate: a wait of 4 hours or less at one airport counts as 1 stop. Longer waits and airport changes count as separate bookings, where a delay on the first flight won't protect the second.</p>
+            <p>Two flights through the same airport count as 1 stop, but Frontier may not sell every pairing as one trip. Trips that change airports within a city need two bookings, and a delay on the first flight won't protect the second.</p>
             <p>Peak days are from Frontier's 2027 pass; other passes may have blackout dates. An unofficial fan project, not affiliated with Frontier Airlines.</p>
           </footer>
         </div>

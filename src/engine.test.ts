@@ -31,7 +31,7 @@ describe('routing', () => {
   const from = (h: string, o = opt) => reach(atlas, networkFor(atlas, DAY), h, o)
   it('connects only when the layover fits', () => {
     const trips = from('AAA').get('DEL')!
-    expect(trips).toHaveLength(1) // the 40-minute connection is rejected
+    expect(trips).toHaveLength(1) // the 40 minute connection is rejected
     expect(trips[0]).toMatchObject({ kind: 'onestop', layover: 70, total: 120 + 70 + 120 })
     expect(from('AAA', { ...opt, maxLayover: 65 }).has('DEL')).toBe(false)
   })
@@ -51,10 +51,10 @@ describe('separately booked flights', () => {
     return reach(a, networkFor(a, DAY), 'AAA', { ...opt, maxLayover: 720, ...o }, back).get('DEL')
   }
   const first = daily([480, 660, 120])
-  it('splits from 1-stop trips at a four hour wait', () => {
-    expect(trips({ 'AAA-HUB': first, 'HUB-DDD': daily([900, 1000, 100]) })![0].kind).toBe('onestop')
-    expect(trips({ 'AAA-HUB': first, 'HUB-DDD': daily([901, 1000, 100]) })![0].kind).toBe('separate')
-    expect(trips({ 'AAA-HUB': first, 'HUB-DDD': daily([901, 1000, 100]) }, { maxLayover: 180 })).toBeUndefined()
+  it('counts any same-airport wait from 45 minutes to the chosen limit as 1 stop', () => {
+    const wait = (m: number, max = 480) => trips({ 'AAA-HUB': first, 'HUB-DDD': daily([660 + m, 760 + m, 100]) }, { maxLayover: max })?.[0].kind
+    expect([44, 45, 56, 254, 480, 481].map((m) => wait(m))).toEqual([undefined, 'onestop', 'onestop', 'onestop', 'onestop', undefined])
+    expect(wait(254, 180)).toBeUndefined()
   })
   it('allows changing airports in one city with three hours to spare', () => {
     expect(trips({ 'AAA-HUB': first, 'HB2-DDD': daily([839, 939, 100]) })).toBeUndefined()

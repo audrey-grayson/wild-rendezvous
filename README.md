@@ -23,10 +23,8 @@ By default a place only counts for someone if they can also fly back to their ow
 
 ### One stop or separate bookings?
 
-The flight records don't say which connections Frontier sells as one trip, so this is an estimate:
-
-- **1 stop:** same airport, 1 to 4 hour layover.
-- **Booked separately:** a layover over 4 hours, or a change of airport within one city with at least 3 hours. A delay on the first flight won't protect the second.
+- **1 stop:** both flights use the same airport, with a layover from 45 minutes up to the longest-layover setting (8 hours by default). The flight records don't say which connections Frontier sells, so it may not offer every one as a single trip.
+- **Booked separately:** a change of airport within one city, with at least 3 hours between flights. A delay on the first flight won't protect the second.
 
 ## This is a forecast, not live availability
 
