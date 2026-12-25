@@ -96,6 +96,8 @@ a { color: inherit; }
 .coast-3 { stroke: #134954; stroke-width: 36; }
 .borders { fill: none; stroke: #3f8170; stroke-width: 1; vector-effect: non-scaling-stroke; }
 .dest { cursor: pointer; }
+.stop { pointer-events: none; }
+.stop circle { fill: #0a2e37; stroke: #e8f1de; stroke-width: 2; }
 .marker { stroke: #0a2e37; stroke-width: 1.5; stroke-linejoin: round; paint-order: stroke; }
 .dest:hover .marker, .picked { stroke: #fff; stroke-width: 4; }
 .label { font: 600 14px 'Barlow Condensed', sans-serif; fill: #e8f1de; stroke: #0c343d; stroke-width: 3.5px; paint-order: stroke; stroke-linejoin: round; pointer-events: none; }
@@ -115,6 +117,7 @@ a { color: inherit; }
 .legend li { display: flex; align-items: center; gap: 6px; }
 .legend .badge { width: 26px; height: 26px; background: none; }
 .legend b { margin-left: auto; padding-left: 10px; }
+.note.part { margin: -2px 0 10px; }
 .results .legend { display: none; }
 .zoom { position: absolute; right: 14px; bottom: 14px; display: grid; gap: 4px; }
 .zoom button { width: 44px; height: 44px; border: 0; border-radius: 10px; background: #0a2e37; color: var(--cream); font-size: 22px; line-height: 1; }

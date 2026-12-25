@@ -17,6 +17,8 @@ It is a static site with no backend, accounts or API keys. It is unofficial and 
 
 Nearby airports count as one city (for example JFK, LaGuardia, Newark and Islip).
 
+Home cities are destinations too. If anyone else can fly to one, it always shows, even when not everybody can; the person who lives there just hosts. Hover over a home city to see who can fly in.
+
 ### Getting home
 
 By default a place only counts for someone if they can also fly back to their own home city within 3 nights. You can change the number of nights or turn the check off. Each origin is checked separately, people may return on different days, and the color reflects the hardest journey in either direction. Places that everyone can reach but not everyone can leave in time are listed as left out.

@@ -244,6 +244,14 @@ export const returnDays = (day: string, nights: number) =>
 /** True when all homes can make it, however awkwardly. */
 export const everyone = (c: Category | null) => c !== null && CATEGORY_RANK[c] <= CATEGORY_RANK.unsure
 
+export type Scope = 'all' | 'overlap' | 'any'
+
+/** An origin that at least one other person can reach always shows: whoever lives there just hosts. */
+export function inScope(d: Destination, scope: Scope, homes: string[]) {
+  if (homes.length < 2 || scope === 'any' || homes.includes(d.place.id)) return true
+  return scope === 'overlap' ? d.category !== 'solo' : everyone(d.category)
+}
+
 export interface Exploration {
   destinations: Destination[]
   /** Places everyone can fly to that fail only because someone can't get home. */

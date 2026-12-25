@@ -22,6 +22,9 @@ interface Props {
   layout: Layout
   selected: string | null
   onSelect: (id: string | null) => void
+  /** The place under the pointer, here or in the sidebar list. */
+  hover: string | null
+  onHover: (id: string | null) => void
 }
 
 type Topo = Topology<Record<string, GeometryCollection>>
@@ -131,13 +134,12 @@ function edgesFor(atlas: Atlas, destinations: Destination[]): Edge[] {
   return [...edges.values()].sort((x, y) => EDGE_ORDER.indexOf(x.kind) - EDGE_ORDER.indexOf(y.kind))
 }
 
-export default function MapView({ atlas, homes, destinations, layout, selected, onSelect }: Props) {
+export default function MapView({ atlas, homes, destinations, layout, selected, onSelect, hover, onHover }: Props) {
   const box = useRef<HTMLDivElement>(null)
   const svg = useRef<SVGSVGElement>(null)
   const zoomer = useRef<ZoomBehavior<SVGSVGElement, unknown> | null>(null)
   const [size, setSize] = useState<[number, number]>([0, 0])
   const [view, setView] = useState(zoomIdentity)
-  const [hover, setHover] = useState<string | null>(null)
   const [mix, setMix] = useState(layout === 'graph' ? 1 : 0)
   const mixNow = useRef(mix)
   const shapes = useShapes()
@@ -194,19 +196,25 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
     return view.apply([g[0] + (r[0] - g[0]) * mix, g[1] + (r[1] - g[1]) * mix])
   }
 
-  const focus = hover ?? selected
-  // Hovering a home shows where it can go; selecting one treats it as a destination for the others.
-  const focusHome = focus && homes.includes(focus) && focus !== selected
-  const focusDest = focus && destinations.find((d) => d.place.id === focus)
-  const lit = useMemo(() => {
-    if (!focus) return null
-    if (focusHome) return new Set(edges.filter((e) => e.a === focus).map((e) => e.key))
-    return new Set(focusDest ? edgesFor(atlas, [focusDest]).map((e) => e.key) : [])
-  }, [focus, focusHome, focusDest, edges, atlas])
-  // A focused place shows its own trip even when that leg is drawn as something else overall.
-  const drawn = lit && !focusHome && focusDest ? [...edges.filter((e) => !lit.has(e.key)), ...edgesFor(atlas, [focusDest])] : edges
+  // A hovered place can vanish when the filters change, so check it's still here.
+  const here = (id: string | null) => id !== null && (homes.includes(id) || destinations.some((d) => d.place.id === id))
+  const focus = here(hover) ? hover : here(selected) ? selected : null
+  const focusHome = focus !== null && homes.includes(focus) && focus !== selected
+  const focusDest = focus !== null ? destinations.find((d) => d.place.id === focus) : undefined
+  // A focused place lights up everyone's way in, origins included. Hovering an origin also
+  // keeps the places its own traveler can go in view, more faintly.
+  const incoming = useMemo(() => (focusDest ? edgesFor(atlas, [focusDest]) : []), [atlas, focusDest])
+  const lit = useMemo(() => (focus === null ? null
+    : new Set((incoming.length || !focusHome ? incoming : edges.filter((e) => e.a === focus)).map((e) => e.key))), [focus, focusHome, incoming, edges])
+  // It shows its own trips even when a leg is drawn as something else overall.
+  const drawn = lit && incoming.length ? [...edges.filter((e) => !lit.has(e.key)), ...incoming] : edges
+  const unlit = (e: Edge) => (focusHome && e.a === focus ? 0.4 : 0.06)
 
   const visible = destinations.filter((d) => !homes.includes(d.place.id))
+  // Connection cities that aren't results themselves still need a dot, and a name when their route is lit.
+  const known = new Set([...homes, ...visible.map((d) => d.place.id)])
+  const stops = [...new Set(drawn.flatMap((e) => [e.a, e.b]))].filter((id) => !known.has(id))
+  const litStops = new Set(drawn.filter((e) => lit?.has(e.key)).flatMap((e) => [e.a, e.b]))
   const labels = useMemo(() => {
     const placed: [number, number, number, number][] = []
     const show = new Map<string, 'start' | 'end'>()
@@ -227,13 +235,14 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
     for (const h of homes) { const [x, y] = at(h); placed.push([x - 13, y - 13, x + 13, y + 13]) }
     for (const h of homes) tryPlace(h, atlas.places.get(h)!.city, h === focus, 18, 8.6)
     if (focusDest && !homes.includes(focusDest.place.id)) tryPlace(focusDest.place.id, focusDest.place.city, true)
+    for (const id of stops) if (litStops.has(id)) tryPlace(id, atlas.places.get(id)!.city, true)
     for (const d of visible) { const [x, y] = at(d.place.id); placed.push([x - 7, y - 7, x + 7, y + 7]) }
     for (const d of visible) if (d.place.id !== focus) tryPlace(d.place.id, d.place.city, false)
     return show
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [destinations, homes, view, mix, width, height, focus, geo, graph])
 
-  const hubs = new Set(focusDest && !focusHome ? edgesFor(atlas, [focusDest]).flatMap((e) => [e.a, e.b]) : [])
+  const hubs = new Set(incoming.flatMap((e) => [e.a, e.b]))
 
   return (
     <div className="map" ref={box}>
@@ -246,19 +255,29 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
             const on = lit?.has(e.key)
             const base = 0.6
             return <path key={e.key} d={arc(at(e.a), at(e.b))} stroke={KINDS[e.kind].color} strokeDasharray={KINDS[e.kind].dash}
-              strokeWidth={on ? 3 : 1.5} opacity={lit ? (on ? 1 : 0.06) : base} />
+              strokeWidth={on ? 3 : 1.5} opacity={lit ? (on ? 1 : unlit(e)) : base} />
           })}
         </g>
+        {stops.map((id) => {
+          const [x, y] = at(id)
+          const side = labels.get(id)
+          return (
+            <g key={id} transform={`translate(${x} ${y})`} opacity={lit && !litStops.has(id) ? 0.2 : 1} className="stop">
+              <circle r="4" />
+              {side && <text x={side === 'start' ? 11 : -11} y="4.5" textAnchor={side} className="label">{atlas.places.get(id)!.city}</text>}
+            </g>
+          )
+        })}
         {[...visible].reverse().map((d) => {
           const [x, y] = at(d.place.id)
           const dim = focus && !focusHome && focus !== d.place.id && !hubs.has(d.place.id)
           const side = labels.get(d.place.id)
           return (
             <g key={d.place.id} className="dest" transform={`translate(${x} ${y})`} opacity={dim ? 0.35 : 1}
-              onMouseEnter={() => setHover(d.place.id)} onMouseLeave={() => setHover(null)}
+              onMouseEnter={() => onHover(d.place.id)} onMouseLeave={() => onHover(null)}
               onClick={(e) => { e.stopPropagation(); onSelect(d.place.id) }}>
               <circle r="15" fill="transparent" />
-              <path d={SHAPES[d.category]} fill={CATEGORIES[d.category].color} className={selected === d.place.id ? 'marker picked' : 'marker'} />
+              <path d={SHAPES[d.category]} fill={CATEGORIES[d.category].color} className={focus === d.place.id ? 'marker picked' : 'marker'} />
               {side && <text x={side === 'start' ? 12 : -12} y="4.5" textAnchor={side} className={d.category === 'gold' ? 'label strong' : 'label'}>{d.place.city}</text>}
             </g>
           )
@@ -268,9 +287,9 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
           const side = labels.get(h)
           const dest = destinations.find((d) => d.place.id === h)
           return (
-            <g key={h} className="dest" transform={`translate(${x} ${y})`} onMouseEnter={() => setHover(h)} onMouseLeave={() => setHover(null)}
+            <g key={h} className="dest" transform={`translate(${x} ${y})`} onMouseEnter={() => onHover(h)} onMouseLeave={() => onHover(null)}
               onClick={(e) => { e.stopPropagation(); if (dest) onSelect(h) }}>
-              <circle r="13" className={selected === h ? 'home-pin picked-home' : 'home-pin'} />
+              <circle r="13" className={focus === h ? 'home-pin picked-home' : 'home-pin'} />
               <text className="home-letter" textAnchor="middle" y="5">{HOME_LETTERS[i]}</text>
               {dest && <path d={SHAPES[dest.category]} fill={CATEGORIES[dest.category].color} className="home-mark" transform="translate(11 -12)" />}
               {side && <text className="label home-name" textAnchor={side} x={side === 'start' ? 18 : -18} y="5">{atlas.places.get(h)!.city}</text>}

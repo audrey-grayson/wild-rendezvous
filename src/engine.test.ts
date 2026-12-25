@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { type Atlas, buildPlaces, classify, explore, type Flight, type MonthData, networkFor, type Options, reach } from './engine'
+import { type Atlas, buildPlaces, classify, explore, type Flight, inScope, type MonthData, networkFor, type Options, reach } from './engine'
 
 const daily = (...flights: Flight[]) => Array(7).fill([100, flights]) as MonthData[string]
 const airports: Atlas['airports'] = {
@@ -165,6 +165,27 @@ describe('published data', () => {
         homes.forEach((_, k) => { if (k !== i) expect(Array.isArray(day.trips[k])).toBe(true) })
       })
     }
+  })
+  it('always shows an origin that any other origin can reach', () => {
+    const groups = [['DEN', 'FAR', 'BTV'], ['DEN', 'PHL', 'BOI', 'SJU'], ['ATL', 'ELP', 'TTN'], ['LAS', 'BUF', 'RNO', 'MCO', 'OMA', 'CLE']]
+    let partial = 0
+    for (const homes of groups.map((g) => g.filter((h) => a.places.has(h)))) {
+      const day = '2027-01-15', o: Options = { ...opt, minConfidence: 'maybe', maxLayover: 480 }
+      const found = explore(a, homes, [day], o).destinations
+      const net = networkFor(a, day)
+      for (const h of homes) {
+        const visitors = homes.filter((x) => x !== h && reach(a, net, x, o).has(h))
+        const d = found.find((x) => x.place.id === h)
+        expect(Boolean(d), `${h} in ${homes}`).toBe(visitors.length > 0)
+        if (!d) continue
+        if (d.category === 'some') partial++
+        for (const scope of ['all', 'overlap', 'any'] as const) expect(inScope(d, scope, homes)).toBe(true)
+        expect(d.days.get(day)!.trips[homes.indexOf(h)]).toBe('home')
+      }
+      for (const d of found) if (!homes.includes(d.place.id) && ['some', 'solo'].includes(d.category)) expect(inScope(d, 'all', homes)).toBe(false)
+    }
+    console.log('origins only some can reach:', partial)
+    expect(partial).toBeGreaterThan(0)
   })
   it('stays fast at the limits', () => {
     const t = performance.now()

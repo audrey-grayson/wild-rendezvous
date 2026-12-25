@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { addDays, CATEGORY_RANK, type Category, type Confidence, type Destination, easiestBack, everyone, type Exploration, explore, type Kind, type Options, parseDay, type Place, returnDays, toIso, type Trip } from './engine'
+import { addDays, CATEGORY_RANK, type Category, type Confidence, type Destination, easiestBack, everyone, type Exploration, explore, inScope, type Kind, type Options, parseDay, type Place, returnDays, type Scope, toIso, type Trip } from './engine'
 import MapView, { type Layout } from './MapView'
 import { CATEGORIES, clock, CONFIDENCES, duration, HOME_LETTERS, isPeak, KINDS, SHAPES } from './theme'
 import { useAtlas } from './useAtlas'
@@ -7,7 +7,6 @@ import { useAtlas } from './useAtlas'
 const MAX_HOMES = 6
 const MAX_DAYS = 7
 const NIGHTS = [1, 2, 3, 4, 5, 7]
-type Scope = 'all' | 'overlap' | 'any'
 
 function readHash(today: string) {
   const q = new URLSearchParams(location.hash.slice(1))
@@ -165,6 +164,7 @@ export default function App() {
   const [scope, setScope] = useState<Scope>('all')
   const [layout, setLayout] = useState<Layout>('map')
   const [selected, setSelected] = useState<string | null>(null)
+  const [hover, setHover] = useState<string | null>(null)
   const [find, setFind] = useState('')
   const [copied, setCopied] = useState(false)
   const panel = useRef<HTMLElement>(null)
@@ -191,11 +191,13 @@ export default function App() {
   const result = current ?? last.current
   const from = useMemo(() => result?.homes ?? [], [result])
   const found = useMemo(() => result?.destinations ?? [], [result])
-  const shown = useMemo(() => found.filter((d) => from.length < 2 || scope === 'any' || (scope === 'overlap' ? d.category !== 'solo' : everyone(d.category))),
+  const shown = useMemo(() => found.filter((d) => inScope(d, scope, from)),
     [found, scope, from])
   const listed = shown.filter((d) => `${d.place.city} ${d.place.airports.join(' ')}`.toLowerCase().includes(find.trim().toLowerCase()))
   const picked = shown.find((d) => d.place.id === selected) ?? null
   const counts = shown.reduce<Partial<Record<Category, number>>>((c, d) => ({ ...c, [d.category]: (c[d.category] ?? 0) + 1 }), {})
+  const allReach = shown.filter((d) => everyone(d.category)).length
+  const partHomes = scope === 'all' && from.length > 1 ? shown.filter((d) => !everyone(d.category)) : []
   const checked = (result?.nights ?? 0) > 0
   const pickedId = picked?.place.id
   useEffect(() => {
@@ -262,7 +264,8 @@ export default function App() {
                   : picked ? <Detail dest={picked} nights={result.nights} homes={from} places={atlas.places} onClose={() => setSelected(null)} />
                     : (
                       <section>
-                        <h2>{shown.length} {shown.length === 1 ? 'place' : 'places'} {from.length > 1 && scope === 'all' ? 'you can all reach' : 'to go'}</h2>
+                        <h2>{from.length > 1 && scope === 'all' ? `${allReach} ${allReach === 1 ? 'place' : 'places'} you can all reach` : `${shown.length} ${shown.length === 1 ? 'place' : 'places'} to go`}</h2>
+                        {partHomes.length > 0 && <p className="note part">Plus {partHomes.length === 1 ? 'a home city' : 'home cities'} only some of you can reach: {partHomes.map((d) => d.place.city).join('; ')}.</p>}
                         {legend}
                         {from.length > 1 && (
                           <div className="tabs" role="group" aria-label="Which places to show">
@@ -277,7 +280,9 @@ export default function App() {
                         {!shown.length && <p className="empty">Nothing matches. Try another day, more nights, a longer layover, or places two or more of you can reach.</p>}
                         <ul className="list">
                           {listed.map((d) => (
-                            <li key={d.place.id}><button onClick={() => setSelected(d.place.id)}>
+                            <li key={d.place.id}><button onClick={() => { setHover(null); setSelected(d.place.id) }}
+                              onMouseEnter={() => setHover(d.place.id)} onMouseLeave={() => setHover(null)}
+                              onFocus={() => setHover(d.place.id)} onBlur={() => setHover(null)}>
                               <Badge category={d.category} />
                               <span className="name">{d.place.city}<small>{days.length > 1 ? `Best ${dayName(d.bestDay)}` : CATEGORIES[d.category].label(from.length, checked)}{d.longest > 0 && ` · ${from.length > 1 ? 'longest ' : ''}${duration(d.longest)}`}</small></span>
                               <span className="who">{d.days.get(d.bestDay)!.trips.map((t, i) => {
@@ -304,7 +309,7 @@ export default function App() {
         </div>
       </aside>
       <div className="stage">
-        {atlas && result && <MapView atlas={atlas} homes={from} destinations={shown} layout={layout} selected={picked?.place.id ?? null} onSelect={setSelected} />}
+        {atlas && result && <MapView atlas={atlas} homes={from} destinations={shown} layout={layout} selected={picked?.place.id ?? null} onSelect={setSelected} hover={hover} onHover={setHover} />}
         <div className="top">
           <div className="tabs dark" role="group" aria-label="View"><button aria-pressed={layout === 'map'} onClick={() => setLayout('map')}>Map</button><button aria-pressed={layout === 'graph'} onClick={() => setLayout('graph')}>Graph</button></div>
           <button className="share" onClick={share}>{copied ? 'Link copied' : 'Share plan'}</button>
