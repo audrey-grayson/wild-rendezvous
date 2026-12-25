@@ -40,6 +40,25 @@ export interface Atlas {
   recentMonth: string
   months: Map<number, MonthData>
   intl: Record<string, number[]>
+  /** Finished work to reuse, for as long as the flight data stays the same. */
+  cache?: RouteCache
+}
+
+/**
+ * Flights repeat by weekday within a month, so each network, and each home's trips across it, is
+ * solved once and shared by every date, plan and return check that needs it.
+ */
+export interface RouteCache { nets: Map<string, Network>; reaches: Map<string, Map<string, Trip[]>> }
+export const newCache = (): RouteCache => ({ nets: new Map(), reaches: new Map() })
+const CACHE_LIMIT = 400
+
+function once<T>(map: Map<string, T>, key: string, make: () => T): T {
+  const old = map.get(key)
+  if (old !== undefined) return old
+  if (map.size >= CACHE_LIMIT) map.delete(map.keys().next().value!)
+  const value = make()
+  map.set(key, value)
+  return value
 }
 
 export interface Options {
@@ -152,6 +171,12 @@ export function reach(atlas: Atlas, net: Network, homeId: string, opt: Options, 
     if (list) list.push(trip)
     else out.set(place, [trip])
   }
+  const direct = new Map<string, number>()
+  const fromHome = (p: Place) => {
+    let d = direct.get(p.id)
+    if (d === undefined) direct.set(p.id, (d = miles(home, p)))
+    return d
+  }
   const step = (l: Leg, flight?: Flight) => ({ from: l.from, to: l.to, flight, perWeek: l.perWeek })
   for (const airport of home.airports) {
     for (const near of legsAt.get(airport) ?? []) {
@@ -171,7 +196,7 @@ export function reach(atlas: Atlas, net: Network, homeId: string, opt: Options, 
         if (!sameAirport && far.perWeek !== undefined) continue
         const place = placeOf(farEnd(far))
         if (place.id === homeId || place.id === hub.id) continue
-        if (miles(home, hub) + miles(hub, place) > miles(home, place) * 2 + 800) continue // skip absurd detours
+        if (fromHome(hub) + miles(hub, place) > fromHome(place) * 2 + 800) continue // skip absurd detours
         const confidence = worse(near.confidence, far.confidence)
         const [first, second] = back ? [far, near] : [near, far]
         if (far.perWeek !== undefined) {
@@ -265,29 +290,24 @@ export interface Exploration {
 export function explore(atlas: Atlas, homes: string[], days: string[], opt: Options, nights = 0): Exploration {
   const found = new Map<string, Destination>()
   const reachable = new Set<string>()
-  const nets = new Map<string, Network>()
-  const netOn = (day: string) => {
-    let n = nets.get(day)
-    if (!n) nets.set(day, (n = networkFor(atlas, day)))
-    return n
-  }
-  const backs = new Map<string, Map<string, Trip[]>[]>()
-  const backOn = (day: string) => {
-    let r = backs.get(day)
-    if (!r) backs.set(day, (r = homes.map((h) => reach(atlas, netOn(day), h, opt, true))))
-    return r
+  const cache = atlas.cache ?? newCache()
+  const rules = `${Object.entries(opt.kinds).filter(([, on]) => on).map(([k]) => k).sort()}|${opt.minConfidence}|${opt.maxLayover}`
+  const tripsOn = (day: string, back: boolean) => {
+    const pattern = `${day.slice(0, 7)}/${parseDay(day).getDay()}`
+    return homes.map((h) => once(cache.reaches, `${pattern}|${h}|${back}|${rules}`, () =>
+      reach(atlas, once(cache.nets, pattern, () => networkFor(atlas, day)), h, opt, back)))
   }
   for (const day of days) {
-    const reaches = homes.map((h) => reach(atlas, netOn(day), h, opt))
-    const later = returnDays(day, nights)
+    const reaches = tripsOn(day, false)
+    const later = returnDays(day, nights).map((d) => ({ day: d, backs: tripsOn(d, true) }))
     for (const id of new Set(reaches.flatMap((r) => [...r.keys()]))) {
       const outbound = homes.map((h, i) => (h === id ? 'home' as const : reaches[i].get(id) ?? null))
       if (everyone(categorize(outbound))) reachable.add(id)
       const returns = outbound.map((t, i): WayHome[] => {
         if (!Array.isArray(t)) return []
         const landed = earliestArrival(t)
-        return later.flatMap((d, n) => {
-          let back = backOn(d)[i].get(id) ?? []
+        return later.flatMap(({ day: d, backs }, n) => {
+          let back = backs[i].get(id) ?? []
           // After an overnight arrival, the next morning's first flight may already be gone.
           if (n === 0) back = back.filter((b) => b.kind === 'intl' || b.legs[0].flight![0] + 1440 >= landed + MIN_LAYOVER)
           return back.length ? [{ day: d, trips: back }] : []

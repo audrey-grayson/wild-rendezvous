@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { type Atlas, buildPlaces, classify, explore, type Flight, inScope, type MonthData, networkFor, type Options, reach } from './engine'
+import { type Atlas, buildPlaces, classify, explore, type Flight, inScope, type MonthData, networkFor, newCache, type Options, reach } from './engine'
 
 const daily = (...flights: Flight[]) => Array(7).fill([100, flights]) as MonthData[string]
 const airports: Atlas['airports'] = {
@@ -186,6 +186,18 @@ describe('published data', () => {
     }
     console.log('origins only some can reach:', partial)
     expect(partial).toBeGreaterThan(0)
+  })
+  it('gives the same answer when it reuses earlier work', () => {
+    const saved: Atlas = { ...a, cache: newCache() }
+    const plans: [string[], string[], Partial<Options>, number][] = [
+      [['DEN', 'PHL', 'ATL'], ['2027-01-15'], {}, 3], [['DEN', 'PHL', 'ATL', 'LAS'], ['2027-01-15'], {}, 3],
+      [['LAS', 'DEN'], ['2027-01-08', '2027-01-15'], {}, 5], [['DEN', 'PHL', 'ATL', 'LAS'], ['2027-01-15'], { maxLayover: 120 }, 3],
+      [['DEN', 'PHL', 'ATL', 'LAS'], ['2027-01-15'], { kinds: { ...opt.kinds, onestop: false } }, 0], [['DEN', 'PHL', 'ATL', 'LAS'], ['2027-01-15'], { minConfidence: 'solid' }, 3],
+    ]
+    for (const [homes, days, o, nights] of plans) expect(explore(saved, homes, days, { ...opt, ...o }, nights)).toEqual(explore(a, homes, days, { ...opt, ...o }, nights))
+    const solved = saved.cache!.reaches.size
+    explore(saved, ['DEN', 'PHL', 'ATL'], ['2027-01-15'], opt, 3)
+    expect(saved.cache!.reaches.size).toBe(solved)
   })
   it('stays fast at the limits', () => {
     const t = performance.now()

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { type Atlas, buildPlaces, type MonthData, parseDay } from './engine'
+import { type Atlas, buildPlaces, type MonthData, newCache, parseDay } from './engine'
 
 const cache = new Map<string, Promise<unknown>>()
 function load<T>(file: string): Promise<T> {
@@ -14,6 +14,9 @@ function load<T>(file: string): Promise<T> {
   }
   return p as Promise<T>
 }
+// The files never change during a visit, so finished work stays good when another month loads.
+const routes = newCache()
+let places: Atlas['places'] | null = null
 const monthFile = (m: number) => `m${String(m).padStart(2, '0')}`
 
 /** Loads only the calendar months the chosen days need. */
@@ -32,7 +35,7 @@ export function useAtlas(days: string[]) {
         load<Atlas['airports']>('airports'), load<Atlas['intl']>('intl'),
         load<MonthData>(monthFile(Number(meta.recent.slice(5)))), ...months.map((m) => load<MonthData>(monthFile(m))),
       ])
-      if (live) setAtlas({ airports, intl, recent, recentMonth: meta.recent, places: buildPlaces(airports), months: new Map(months.map((m, i) => [m, data[i]])) })
+      if (live) setAtlas({ airports, intl, recent, recentMonth: meta.recent, places: (places ??= buildPlaces(airports)), cache: routes, months: new Map(months.map((m, i) => [m, data[i]])) })
     }
     run().catch(() => live && setError(true))
     return () => { live = false }

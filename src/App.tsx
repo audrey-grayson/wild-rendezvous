@@ -164,7 +164,8 @@ export default function App() {
   const [scope, setScope] = useState<Scope>('all')
   const [layout, setLayout] = useState<Layout>('map')
   const [selected, setSelected] = useState<string | null>(null)
-  const [hover, setHover] = useState<string | null>(null)
+  const hoverMap = useRef<((id: string | null) => void) | null>(null)
+  const setHover = (id: string | null) => hoverMap.current?.(id)
   const [find, setFind] = useState('')
   const [copied, setCopied] = useState(false)
   const panel = useRef<HTMLElement>(null)
@@ -309,7 +310,7 @@ export default function App() {
         </div>
       </aside>
       <div className="stage">
-        {atlas && result && <MapView atlas={atlas} homes={from} destinations={shown} layout={layout} selected={picked?.place.id ?? null} onSelect={setSelected} hover={hover} onHover={setHover} />}
+        {atlas && result && <MapView atlas={atlas} homes={from} destinations={shown} layout={layout} selected={picked?.place.id ?? null} onSelect={setSelected} hoverFrom={hoverMap} />}
         <div className="top">
           <div className="tabs dark" role="group" aria-label="View"><button aria-pressed={layout === 'map'} onClick={() => setLayout('map')}>Map</button><button aria-pressed={layout === 'graph'} onClick={() => setLayout('graph')}>Graph</button></div>
           <button className="share" onClick={share}>{copied ? 'Link copied' : 'Share plan'}</button>

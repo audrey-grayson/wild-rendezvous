@@ -88,13 +88,8 @@ a { color: inherit; }
 
 .stage { position: relative; overflow: hidden; background: var(--sea); color: var(--cream); }
 .map { position: absolute; inset: 0; }
-.map svg { display: block; touch-action: none; cursor: grab; }
-.land { fill: #2a6b5e; }
-.land-shadow { fill: #0a2e37; }
-.coast-2, .coast-3 { fill: none; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
-.coast-2 { stroke: #17525d; stroke-width: 16; }
-.coast-3 { stroke: #134954; stroke-width: 36; }
-.borders { fill: none; stroke: #3f8170; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.map svg { position: relative; display: block; touch-action: none; cursor: grab; }
+.map canvas { position: absolute; pointer-events: none; will-change: transform; }
 .dest { cursor: pointer; }
 .stop { pointer-events: none; }
 .stop circle { fill: #0a2e37; stroke: #e8f1de; stroke-width: 2; }

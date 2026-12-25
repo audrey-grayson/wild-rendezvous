@@ -2,8 +2,8 @@ import { geoConicEqualArea, geoPath } from 'd3-geo'
 import { forceCollide, forceSimulation, forceX, forceY, type SimulationNodeDatum } from 'd3-force'
 import { select } from 'd3-selection'
 import 'd3-transition'
-import { zoom, zoomIdentity, type ZoomBehavior } from 'd3-zoom'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { zoom, zoomIdentity, type ZoomBehavior, type ZoomTransform } from 'd3-zoom'
+import { memo, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { feature, mesh } from 'topojson-client'
 import type { GeometryCollection, Topology } from 'topojson-specification'
 import landUrl from 'world-atlas/countries-50m.json?url'
@@ -22,9 +22,8 @@ interface Props {
   layout: Layout
   selected: string | null
   onSelect: (id: string | null) => void
-  /** The place under the pointer, here or in the sidebar list. */
-  hover: string | null
-  onHover: (id: string | null) => void
+  /** Lets the sidebar highlight a place without re-rendering the whole page. */
+  hoverFrom: RefObject<((id: string | null) => void) | null>
 }
 
 type Topo = Topology<Record<string, GeometryCollection>>
@@ -47,26 +46,102 @@ function useShapes() {
   return shapes
 }
 
-const Land = memo(function Land({ shapes, width, height, project }: { shapes: Shapes | null; width: number; height: number; project: ReturnType<typeof projection> }) {
-  const paths = useMemo(() => {
-    if (!shapes) return null
-    const path = geoPath(project)
-    return { land: path(shapes.land) ?? '', borders: path(shapes.borders) ?? '' }
-  }, [shapes, project])
-  if (!paths) return <rect width={width} height={height} fill="none" />
-  return (
-    <>
-      <path d={paths.land} className="coast-3" />
-      <path d={paths.land} className="coast-2" />
-      <path d={paths.land} className="land-shadow" transform="translate(3 5)" />
-      <path d={paths.land} className="land" />
-      <path d={paths.borders} className="borders" />
-    </>
-  )
-})
+/** Projected outlines as flat x,y lists, so moving the map never has to project them again. */
+interface Outline { points: Float32Array; box: [number, number, number, number]; closed: boolean }
 
-function projection(width: number, height: number, atlas: Atlas) {
-  const points = [...atlas.places.values()].map((p) => [p.lon, p.lat])
+function outlines(shape: GeoJSON.FeatureCollection | GeoJSON.MultiLineString, project: ReturnType<typeof projection>): Outline[] {
+  const out: Outline[] = []
+  let line: number[] = []
+  const finish = (closed: boolean) => {
+    if (line.length > 2) {
+      const box: Outline['box'] = [Infinity, Infinity, -Infinity, -Infinity]
+      for (let i = 0; i < line.length; i += 2) {
+        box[0] = Math.min(box[0], line[i]); box[1] = Math.min(box[1], line[i + 1])
+        box[2] = Math.max(box[2], line[i]); box[3] = Math.max(box[3], line[i + 1])
+      }
+      out.push({ points: Float32Array.from(line), box, closed })
+    }
+    line = []
+  }
+  geoPath(project, {
+    beginPath() {}, arc() {},
+    moveTo(x: number, y: number) { finish(false); line = [x, y] },
+    lineTo(x: number, y: number) { line.push(x, y) },
+    closePath() { finish(true) },
+  } as unknown as CanvasRenderingContext2D)(shape)
+  finish(false)
+  return out
+}
+
+/** Screen path for one zoom level: skips outlines out of view and detail finer than `detail` pixels. */
+function trace(lines: Outline[], { x, y, k }: ZoomTransform, width: number, height: number, detail: number) {
+  const path = new Path2D()
+  const edge = 24 // half the widest coastline stroke, and a little more
+  for (const { points, box, closed } of lines) {
+    if (box[2] * k + x < -edge || box[0] * k + x > width + edge || box[3] * k + y < -edge || box[1] * k + y > height + edge) continue
+    let px = points[0] * k + x, py = points[1] * k + y
+    path.moveTo(px, py)
+    for (let i = 2; i < points.length; i += 2) {
+      const nx = points[i] * k + x, ny = points[i + 1] * k + y
+      if (i < points.length - 2 && Math.abs(nx - px) < detail && Math.abs(ny - py) < detail) continue
+      path.lineTo((px = nx), (py = ny))
+    }
+    if (closed) path.closePath()
+  }
+  return path
+}
+
+type Paint = (c: CanvasRenderingContext2D, view: ZoomTransform, width: number, height: number) => void
+
+/**
+ * A drawing a bit larger than the view. Moving the map slides or scales it, which costs nothing;
+ * it's repainted only once the map rests, or when its edge or its scaling would show.
+ */
+class Sheet {
+  private drawn: ZoomTransform | null = null
+  private canvas: HTMLCanvasElement
+  private paint: Paint
+  private stretch: number
+  constructor(canvas: HTMLCanvasElement, paint: Paint, stretch: number) { this.canvas = canvas; this.paint = paint; this.stretch = stretch }
+  show(v: ZoomTransform, width: number, height: number, resting: boolean) {
+    const [mx, my] = margins(width, height)
+    if (this.drawn) {
+      const s = v.k / this.drawn.k, tx = v.x - this.drawn.x * s, ty = v.y - this.drawn.y * s
+      const covers = tx <= mx * s && ty <= my * s && tx + (width + mx) * s >= width && ty + (height + my) * s >= height
+      if (covers && s <= this.stretch && s >= 1 / this.stretch && !(resting && this.drawn !== v)) {
+        this.canvas.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`
+        return
+      }
+    }
+    const c = this.canvas.getContext('2d')
+    if (!c) return
+    const dpr = pixelRatio()
+    c.setTransform(dpr, 0, 0, dpr, 0, 0)
+    c.clearRect(0, 0, width + 2 * mx, height + 2 * my)
+    this.paint(c, zoomIdentity.translate(v.x + mx, v.y + my).scale(v.k), width + 2 * mx, height + 2 * my)
+    this.drawn = v
+    this.canvas.style.transform = ''
+  }
+}
+const margins = (width: number, height: number): Point => [Math.round(width * 0.25), Math.round(height * 0.25)]
+const pixelRatio = () => Math.min(window.devicePixelRatio || 1, 2)
+
+function paintLand(c: CanvasRenderingContext2D, land: Outline[], borders: Outline[], view: ZoomTransform, width: number, height: number) {
+  c.lineJoin = 'round'
+  // The wide glow around the coast hides fine detail, so it can use a much simpler outline.
+  const glow = trace(land, view, width, height, 3)
+  c.strokeStyle = '#134954'; c.lineWidth = 36; c.stroke(glow)
+  c.strokeStyle = '#17525d'; c.lineWidth = 16; c.stroke(glow)
+  const shape = trace(land, view, width, height, 0.7)
+  c.translate(3 * view.k, 5 * view.k)
+  c.fillStyle = '#0a2e37'; c.fill(shape)
+  c.translate(-3 * view.k, -5 * view.k)
+  c.fillStyle = '#2a6b5e'; c.fill(shape)
+  c.strokeStyle = '#3f8170'; c.lineWidth = 1; c.stroke(trace(borders, view, width, height, 0.7))
+}
+
+function projection(width: number, height: number, places: Atlas['places']) {
+  const points = [...places.values()].map((p) => [p.lon, p.lat])
   const pad = Math.min(48, width * 0.07)
   return geoConicEqualArea().parallels([18, 45]).rotate([94, 0])
     .fitExtent([[pad, pad], [width - pad, height - pad]], { type: 'MultiPoint', coordinates: points })
@@ -109,10 +184,42 @@ function graphPositions(homes: string[], destinations: Destination[], width: num
   return out
 }
 
-function arc([x1, y1]: Point, [x2, y2]: Point) {
-  const dx = x2 - x1, dy = y2 - y1
-  const bend = dx >= 0 ? 0.16 : -0.16
-  return `M${x1} ${y1}Q${(x1 + x2) / 2 + dy * bend} ${(y1 + y2) / 2 - dx * bend} ${x2} ${y2}`
+interface Route { from: Point; to: Point; color: string; dash: number[]; width: number; opacity: number }
+
+/** Curved routes, drawing only the stretch of each that's in view: far-off dashes are slow to draw. */
+function paintRoutes(c: CanvasRenderingContext2D, routes: Route[], view: ZoomTransform, width: number, height: number) {
+  c.lineCap = 'round'
+  const STEPS = 32
+  for (const r of routes) {
+    const [x1, y1] = view.apply(r.from), [x2, y2] = view.apply(r.to)
+    const dx = x2 - x1, dy = y2 - y1, bend = dx >= 0 ? 0.16 : -0.16
+    const cx = (x1 + x2) / 2 + dy * bend, cy = (y1 + y2) / 2 - dx * bend
+    let first = -1, last = -1, length = 0, skipped = 0, px = x1, py = y1
+    for (let i = 0; i <= STEPS; i++) {
+      const t = i / STEPS, u = 1 - t
+      const x = u * u * x1 + 2 * u * t * cx + t * t * x2, y = u * u * y1 + 2 * u * t * cy + t * t * y2
+      const before = length
+      length += Math.hypot(x - px, y - py)
+      px = x; py = y
+      if (x < 0 || y < 0 || x > width || y > height) continue
+      if (first < 0) { first = Math.max(0, i - 1); skipped = i ? before : 0 }
+      last = Math.min(STEPS, i + 1)
+    }
+    if (first < 0) continue
+    const a = first / STEPS, b = last / STEPS
+    const on = (s: number, t: number): Point => {
+      const p = (1 - s) * (1 - t), q = (1 - s) * t + s * (1 - t), w = s * t
+      return [p * x1 + q * cx + w * x2, p * y1 + q * cy + w * y2]
+    }
+    c.strokeStyle = r.color; c.lineWidth = r.width; c.globalAlpha = r.opacity
+    c.setLineDash(r.dash); c.lineDashOffset = skipped
+    c.beginPath()
+    c.moveTo(...on(a, a))
+    c.quadraticCurveTo(...on(a, b), ...on(b, b))
+    c.stroke()
+  }
+  c.globalAlpha = 1
+  c.setLineDash([])
 }
 
 interface Edge { a: string; b: string; kind: Kind; key: string }
@@ -134,12 +241,20 @@ function edgesFor(atlas: Atlas, destinations: Destination[]): Edge[] {
   return [...edges.values()].sort((x, y) => EDGE_ORDER.indexOf(x.kind) - EDGE_ORDER.indexOf(y.kind))
 }
 
-export default function MapView({ atlas, homes, destinations, layout, selected, onSelect, hover, onHover }: Props) {
+export default memo(function MapView({ atlas, homes, destinations, layout, selected, onSelect, hoverFrom }: Props) {
   const box = useRef<HTMLDivElement>(null)
   const svg = useRef<SVGSVGElement>(null)
   const zoomer = useRef<ZoomBehavior<SVGSVGElement, unknown> | null>(null)
   const [size, setSize] = useState<[number, number]>([0, 0])
-  const [view, setView] = useState(zoomIdentity)
+  const landCanvas = useRef<HTMLCanvasElement>(null)
+  const routeCanvas = useRef<HTMLCanvasElement>(null)
+  const landSheet = useRef<Sheet | null>(null)
+  const routeSheet = useRef<Sheet | null>(null)
+  const scene = useRef<SVGGElement>(null)
+  // The live view moves the drawing directly. React only hears about it when labels need another look.
+  const view = useRef<ZoomTransform>(zoomIdentity)
+  const [settled, setSettled] = useState<ZoomTransform>(zoomIdentity)
+  const [hover, setHover] = useState<string | null>(null)
   const [mix, setMix] = useState(layout === 'graph' ? 1 : 0)
   const mixNow = useRef(mix)
   const shapes = useShapes()
@@ -153,7 +268,13 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
 
   useEffect(() => {
     const el = select(svg.current!)
-    const z = zoom<SVGSVGElement, unknown>().scaleExtent([1, 9]).on('zoom', (e) => setView(e.transform))
+    const z = zoom<SVGSVGElement, unknown>().scaleExtent([1, 9])
+      .on('zoom', (e) => {
+        view.current = e.transform
+        moveNow.current(false)
+        setSettled((old) => (Math.abs(Math.log(e.transform.k / old.k)) > 0.25 ? e.transform : old))
+      })
+      .on('end', (e) => { moveNow.current(true); setSettled(e.transform) })
     zoomer.current = z
     el.call(z)
     return () => { el.on('.zoom', null) }
@@ -180,21 +301,46 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
     return () => { cancelAnimationFrame(frame); clearTimeout(done) }
   }, [layout])
 
-  const project = useMemo(() => projection(width || 800, height || 600, atlas), [width, height, atlas])
+  useEffect(() => { hoverFrom.current = setHover; return () => { hoverFrom.current = null } }, [hoverFrom])
+
+  const places = atlas.places
+  const project = useMemo(() => projection(width || 800, height || 600, places), [width, height, places])
+  const land = useMemo(() => (shapes ? { land: outlines(shapes.land, project), borders: outlines(shapes.borders, project) } : null), [shapes, project])
+  const onMap = mix < 1
+  const move = useCallback((resting: boolean) => {
+    const v = view.current
+    scene.current?.setAttribute('transform', v.toString())
+    svg.current?.style.setProperty('--unzoom', String(1 / v.k))
+    landSheet.current?.show(v, width, height, resting)
+    routeSheet.current?.show(v, width, height, resting)
+  }, [width, height])
+  const moveNow = useRef(move)
+  useLayoutEffect(() => { moveNow.current = move; move(true) }, [move])
+  useLayoutEffect(() => {
+    landSheet.current = land && onMap && landCanvas.current
+      ? new Sheet(landCanvas.current, (c, v, w, h) => paintLand(c, land.land, land.borders, v, w, h), 2) : null
+    landSheet.current?.show(view.current, width, height, true)
+  }, [land, onMap, width, height])
+
   const edges = useMemo(() => edgesFor(atlas, destinations), [atlas, destinations])
-  const geo = useMemo<Positions>(() => new Map([...atlas.places.values()].map((p) => [p.id, project([p.lon, p.lat]) as Point])), [atlas, project])
-  const graph = useMemo(() => {
+  const geo = useMemo<Positions>(() => new Map([...places.values()].map((p) => [p.id, project([p.lon, p.lat]) as Point])), [places, project])
+  // Settling the graph is slow, so skip it until someone opens that view.
+  const wantGraph = layout === 'graph' || mix > 0
+  const graph = useMemo<Positions>(() => {
+    if (!wantGraph) return new Map()
     const pos = graphPositions(homes, destinations, width || 800, height || 600)
     // Connection hubs hidden by the filters still need a spot: near the middle, along the rim.
     const loose = [...new Set(edges.flatMap((e) => [e.a, e.b]))].filter((id) => !pos.has(id))
     loose.forEach((id, i) => { const a = (i / loose.length) * 2 * Math.PI; pos.set(id, [width / 2 + Math.cos(a) * width * 0.2, height / 2 + Math.sin(a) * height * 0.42]) })
     return pos
-  }, [homes, destinations, width, height, edges])
+  }, [wantGraph, homes, destinations, width, height, edges])
 
+  // Positions before zooming. The scene group applies the live view on top.
   const at = (id: string): Point => {
     const g = geo.get(id)!, r = graph.get(id) ?? g
-    return view.apply([g[0] + (r[0] - g[0]) * mix, g[1] + (r[1] - g[1]) * mix])
+    return [g[0] + (r[0] - g[0]) * mix, g[1] + (r[1] - g[1]) * mix]
   }
+  const pin = (id: string) => { const [x, y] = at(id); return { transform: `translate(${x}px, ${y}px) scale(var(--unzoom))` } }
 
   // A hovered place can vanish when the filters change, so check it's still here.
   const here = (id: string | null) => id !== null && (homes.includes(id) || destinations.some((d) => d.place.id === id))
@@ -216,65 +362,75 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
   const stops = [...new Set(drawn.flatMap((e) => [e.a, e.b]))].filter((id) => !known.has(id))
   const litStops = new Set(drawn.filter((e) => lit?.has(e.key)).flatMap((e) => [e.a, e.b]))
   const labels = useMemo(() => {
+    const on = (id: string) => settled.apply(at(id))
     const placed: [number, number, number, number][] = []
     const show = new Map<string, 'start' | 'end'>()
     const tryPlace = (id: string, text: string, force: boolean, gap = 11, char = 7.2) => {
-      const [x, y] = at(id)
-      if (!force && (x < 0 || y < 0 || x > width || y > height)) return
+      const [x, y] = on(id)
+      // Places just out of view get labels too, ready for when the map is dragged.
+      const inView = x > 0 && x < width
+      if (!force && (x < -width || y < -height || x > width * 2 || y > height * 2)) return
       const w = text.length * char + 6
-      for (const side of (x + w + 14 > width ? ['end', 'start'] : ['start', 'end']) as ('start' | 'end')[]) {
+      for (const side of (inView && x + w + 14 > width ? ['end', 'start'] : ['start', 'end']) as ('start' | 'end')[]) {
         const l = side === 'start' ? x + gap : x - gap - w
         const b: [number, number, number, number] = [l, y - 9, l + w, y + 9]
-        if (force || (b[0] > 0 && b[2] < width && !placed.some((p) => b[0] < p[2] && b[2] > p[0] && b[1] < p[3] && b[3] > p[1]))) {
+        if (force || ((!inView || (b[0] > 0 && b[2] < width)) && !placed.some((p) => b[0] < p[2] && b[2] > p[0] && b[1] < p[3] && b[3] > p[1]))) {
           placed.push(b)
           show.set(id, side)
           return
         }
       }
     }
-    for (const h of homes) { const [x, y] = at(h); placed.push([x - 13, y - 13, x + 13, y + 13]) }
+    for (const h of homes) { const [x, y] = on(h); placed.push([x - 13, y - 13, x + 13, y + 13]) }
     for (const h of homes) tryPlace(h, atlas.places.get(h)!.city, h === focus, 18, 8.6)
     if (focusDest && !homes.includes(focusDest.place.id)) tryPlace(focusDest.place.id, focusDest.place.city, true)
     for (const id of stops) if (litStops.has(id)) tryPlace(id, atlas.places.get(id)!.city, true)
-    for (const d of visible) { const [x, y] = at(d.place.id); placed.push([x - 7, y - 7, x + 7, y + 7]) }
+    for (const d of visible) { const [x, y] = on(d.place.id); placed.push([x - 7, y - 7, x + 7, y + 7]) }
     for (const d of visible) if (d.place.id !== focus) tryPlace(d.place.id, d.place.city, false)
     return show
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [destinations, homes, view, mix, width, height, focus, geo, graph])
+  }, [destinations, homes, settled, mix, width, height, focus, geo, graph])
 
+  const routes: Route[] = drawn.map((e) => {
+    const on = lit?.has(e.key)
+    return { from: at(e.a), to: at(e.b), color: KINDS[e.kind].color, dash: KINDS[e.kind].dash?.split(' ').map(Number) ?? [], width: on ? 3 : 1.5, opacity: lit ? (on ? 1 : unlit(e)) : 0.6 }
+  })
+  const look = JSON.stringify(routes)
+  useLayoutEffect(() => {
+    if (!routeCanvas.current) return
+    routeSheet.current = new Sheet(routeCanvas.current, (c, v, w, h) => paintRoutes(c, routes, v, w, h), 1.2)
+    routeSheet.current.show(view.current, width, height, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [look, width, height])
+
+  const [mx, my] = margins(width, height)
+  const sheet = {
+    width: Math.round((width + 2 * mx) * pixelRatio()), height: Math.round((height + 2 * my) * pixelRatio()), 'aria-hidden': true,
+    style: { left: -mx, top: -my, width: width + 2 * mx, height: height + 2 * my, transformOrigin: `${mx}px ${my}px` },
+  }
   const hubs = new Set(incoming.flatMap((e) => [e.a, e.b]))
 
   return (
     <div className="map" ref={box}>
+      <canvas ref={landCanvas} {...sheet} style={{ ...sheet.style, opacity: 1 - mix, display: onMap ? undefined : 'none' }} />
+      <canvas ref={routeCanvas} {...sheet} />
       <svg ref={svg} width={width} height={height} role="group" aria-label={layout === 'map' ? 'Flight map' : 'Flight graph'} onClick={() => onSelect(null)}>
-        <g transform={view.toString()} style={{ opacity: 1 - mix, display: mix === 1 ? 'none' : undefined }}>
-          <Land shapes={shapes} width={width} height={height} project={project} />
-        </g>
-        <g fill="none" strokeLinecap="round">
-          {drawn.map((e) => {
-            const on = lit?.has(e.key)
-            const base = 0.6
-            return <path key={e.key} d={arc(at(e.a), at(e.b))} stroke={KINDS[e.kind].color} strokeDasharray={KINDS[e.kind].dash}
-              strokeWidth={on ? 3 : 1.5} opacity={lit ? (on ? 1 : unlit(e)) : base} />
-          })}
-        </g>
+        <g ref={scene}>
         {stops.map((id) => {
-          const [x, y] = at(id)
           const side = labels.get(id)
           return (
-            <g key={id} transform={`translate(${x} ${y})`} opacity={lit && !litStops.has(id) ? 0.2 : 1} className="stop">
+            <g key={id} style={pin(id)} opacity={lit && !litStops.has(id) ? 0.2 : 1} className="stop">
               <circle r="4" />
               {side && <text x={side === 'start' ? 11 : -11} y="4.5" textAnchor={side} className="label">{atlas.places.get(id)!.city}</text>}
             </g>
           )
         })}
         {[...visible].reverse().map((d) => {
-          const [x, y] = at(d.place.id)
           const dim = focus && !focusHome && focus !== d.place.id && !hubs.has(d.place.id)
           const side = labels.get(d.place.id)
           return (
-            <g key={d.place.id} className="dest" transform={`translate(${x} ${y})`} opacity={dim ? 0.35 : 1}
-              onMouseEnter={() => onHover(d.place.id)} onMouseLeave={() => onHover(null)}
+            <g key={d.place.id} className="dest" style={pin(d.place.id)} opacity={dim ? 0.35 : 1}
+              onMouseEnter={() => setHover(d.place.id)} onMouseLeave={() => setHover(null)}
               onClick={(e) => { e.stopPropagation(); onSelect(d.place.id) }}>
               <circle r="15" fill="transparent" />
               <path d={SHAPES[d.category]} fill={CATEGORIES[d.category].color} className={focus === d.place.id ? 'marker picked' : 'marker'} />
@@ -283,11 +439,10 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
           )
         })}
         {homes.map((h, i) => {
-          const [x, y] = at(h)
           const side = labels.get(h)
           const dest = destinations.find((d) => d.place.id === h)
           return (
-            <g key={h} className="dest" transform={`translate(${x} ${y})`} onMouseEnter={() => onHover(h)} onMouseLeave={() => onHover(null)}
+            <g key={h} className="dest" style={pin(h)} onMouseEnter={() => setHover(h)} onMouseLeave={() => setHover(null)}
               onClick={(e) => { e.stopPropagation(); if (dest) onSelect(h) }}>
               <circle r="13" className={focus === h ? 'home-pin picked-home' : 'home-pin'} />
               <text className="home-letter" textAnchor="middle" y="5">{HOME_LETTERS[i]}</text>
@@ -296,6 +451,7 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
             </g>
           )
         })}
+        </g>
       </svg>
       <div className="zoom">
         <button onClick={() => zoomBy(1.7)} aria-label="Zoom in">+</button>
@@ -304,4 +460,4 @@ export default function MapView({ atlas, homes, destinations, layout, selected, 
       </div>
     </div>
   )
-}
+})
